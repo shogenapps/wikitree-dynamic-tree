@@ -1,0 +1,442 @@
+/* 3D Family Network. Every rule but one is under .fn3d so nothing leaks into the rest of the page. */
+.fn3d {
+  position: relative;
+  padding: 0;
+  color: #333;
+  text-align: left;
+}
+/* The only rule outside .fn3d: the frame that all the Tree Apps share is taller than this view, and would show around it. */
+#view-container:has(> .fn3d) {
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+.fn3d [hidden] {
+  display: none !important;
+}
+/* Hidden, but still taking up its space, so that nothing moves when it comes and goes. */
+.fn3d .fn3d-off {
+  visibility: hidden;
+}
+.fn3d-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.fn3d-head h2 {
+  margin: 0;
+}
+.fn3d-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 24px;
+  margin-left: auto;
+}
+.fn3d .fn3d-intro {
+  margin: 4px 0 8px;
+}
+.fn3d-help {
+  display: none;
+  position: absolute;
+  top: 44px;
+  left: 12px;
+  z-index: 11000;
+  box-sizing: border-box;
+  width: 50em;
+  max-width: calc(100% - 24px);
+  padding: 0.3em 1em;
+  border: 3px solid forestgreen;
+  border-radius: 1em;
+  background: #fff;
+  box-shadow: 1em 1em 1em grey;
+  cursor: grab;
+}
+.fn3d-help:active {
+  cursor: grabbing;
+}
+.fn3d-help h2 {
+  margin: 8px 24px;
+  text-align: center;
+}
+.fn3d-help h3 {
+  margin: 8px 0 4px;
+  font-size: 1.1rem;
+}
+.fn3d .fn3d-help-close {
+  position: absolute;
+  top: 0.2em;
+  right: 0.6em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: red;
+  font-weight: bold;
+  cursor: pointer;
+}
+.fn3d form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.fn3d input {
+  width: 150px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid #999;
+  border-radius: 4px;
+}
+/* The size of the buttons in One Name Trees. */
+.fn3d .btn {
+  min-width: auto;
+  padding: 0.5em;
+  font-size: 14px;
+  font-weight: normal;
+}
+.fn3d .fn3d-search {
+  display: block;
+}
+.fn3d-search > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-bottom: 10px;
+}
+.fn3d-search .fn3d-by-place [name="centuries"] {
+  width: 65px;
+}
+.fn3d-category {
+  position: relative;
+}
+.fn3d-search .fn3d-by-place [name="category"] {
+  width: 300px;
+}
+.fn3d .fn3d-suggestions {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 10;
+  box-sizing: border-box;
+  width: 420px;
+  max-width: 90vw;
+  max-height: 260px;
+  margin: 2px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid #999;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 2px 8px #0003;
+  list-style: none;
+}
+.fn3d .fn3d-suggestions li {
+  margin: 0;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.fn3d-suggestions li:hover,
+.fn3d-suggestions li[aria-selected="true"] {
+  background: #e1f0da;
+}
+.fn3d-search [name="ids"] {
+  width: 220px;
+}
+.fn3d-search select,
+.fn3d-export select,
+.fn3d-sort {
+  padding: 4px 8px;
+  border: 1px solid #999;
+  border-radius: 4px;
+  background: #fff;
+}
+.fn3d-search-buttons {
+  white-space: nowrap;
+}
+.fn3d-unused {
+  opacity: 0.45;
+}
+/* "degree" takes as much room as "degrees". */
+.fn3d-degrees span {
+  display: inline-block;
+  min-width: 4em;
+}
+.fn3d-exported {
+  margin-left: 12px;
+}
+.fn3d-status-row {
+  min-height: 2rem;
+  margin: 8px 0;
+}
+.fn3d-groups {
+  max-height: 9rem;
+  margin: 8px 0;
+  overflow-y: auto;
+}
+.fn3d-group {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+.fn3d-group small {
+  margin-left: 5px;
+  color: #666;
+}
+.fn3d-group.fn3d-current small {
+  color: #fff;
+}
+.fn3d-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.fn3d-groups-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 6px;
+}
+.fn3d-toolbar input[type="checkbox"] {
+  width: auto;
+  vertical-align: middle;
+}
+.fn3d-group input {
+  width: auto;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.fn3d-group button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #0645ad;
+  cursor: pointer;
+}
+.fn3d-group button:hover {
+  text-decoration: underline;
+}
+.fn3d-group.fn3d-current {
+  background: #25422d;
+}
+.fn3d-group.fn3d-current button {
+  color: #fff;
+}
+.fn3d-group.fn3d-match {
+  outline: 2px solid #fcb815;
+  outline-offset: -2px;
+}
+/* The graph: a dark clearing in the page. */
+.fn3d-chart {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: var(--fn3d-height, 78vh);
+  overflow: hidden;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 45%, #1d3b30 0%, #12251e 55%, #0a1612 100%);
+  box-shadow: 0 6px 24px #0a161240;
+  color: #e6ede4;
+}
+.fn3d-chart:fullscreen {
+  height: 100vh;
+  border-radius: 0;
+}
+.fn3d-toolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #ffffff14;
+  background: #0a161266;
+}
+.fn3d-toolbar label {
+  color: inherit;
+}
+.fn3d-key {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+}
+.fn3d-toolbar i {
+  display: inline-block;
+  width: 24px;
+  height: 3px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+.fn3d .fn3d-toolbar input[type="search"] {
+  border-color: #ffffff40;
+  background: #ffffff14;
+  color: #fff;
+}
+.fn3d .fn3d-toolbar .btn {
+  border: 1px solid #ffffff40;
+  background: #ffffff14;
+  color: #fff;
+}
+.fn3d .fn3d-toolbar .btn:hover {
+  background: #ffffff33;
+}
+.fn3d-view-buttons {
+  text-align: right;
+}
+.fn3d-zoom {
+  margin-right: 12px;
+  white-space: nowrap;
+}
+.fn3d-graph {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+}
+.fn3d-graph:active {
+  cursor: grabbing;
+}
+.fn3d-graph canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.fn3d-labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.fn3d .fn3d-label,
+.fn3d-year {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: 11px/1.2 system-ui, sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+.fn3d .fn3d-label {
+  color: #f1f5ee;
+  text-shadow: 0 0 4px #0a1612, 0 0 4px #0a1612, 0 1px 2px #0a1612;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.fn3d .fn3d-label.fn3d-dimmed {
+  opacity: 0.3;
+}
+.fn3d .fn3d-label:hover,
+.fn3d .fn3d-label.fn3d-hovered,
+.fn3d .fn3d-label.fn3d-selected {
+  z-index: 1;
+  opacity: 1;
+  background: #f1f5ee;
+  color: #12251e;
+  text-shadow: none;
+}
+.fn3d .fn3d-label.fn3d-selected {
+  background: #fcb815;
+  font-weight: 600;
+}
+.fn3d-year {
+  color: #9dbfae;
+  font-variant-numeric: tabular-nums;
+}
+.fn3d .fn3d-label.fn3d-hit,
+.fn3d .fn3d-label.fn3d-hit-other,
+.fn3d .fn3d-label.fn3d-hit-words {
+  z-index: 1;
+  color: #12251e;
+  text-shadow: none;
+}
+.fn3d .fn3d-label.fn3d-hit {
+  background: #ffe34d;
+}
+.fn3d .fn3d-label.fn3d-hit-other {
+  background: #fbf3b4;
+}
+.fn3d .fn3d-label.fn3d-hit-words {
+  background: #7df3f3;
+}
+.fn3d-popup {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 2;
+  box-sizing: border-box;
+  width: 300px;
+  max-width: calc(100% - 28px);
+  max-height: calc(100% - 90px);
+  padding: 14px 16px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: #fbfaf5;
+  box-shadow: 0 8px 30px #0008;
+  color: #2b332e;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+.fn3d-card-name {
+  margin-right: 24px;
+  color: #25422d;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.fn3d .fn3d-card-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  padding: 2px 8px;
+  border: 0;
+  background: none;
+  color: #5a665e;
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.fn3d-popup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+  margin: 10px 0 0;
+}
+.fn3d-popup dt {
+  color: #5a665e;
+  font-weight: normal;
+}
+.fn3d-popup dd {
+  margin: 0;
+}
+.fn3d .fn3d-relative {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #0645ad;
+  font: inherit;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  cursor: pointer;
+}
+.fn3d .fn3d-relative:hover {
+  text-decoration: underline;
+}

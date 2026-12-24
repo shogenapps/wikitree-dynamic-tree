@@ -58,6 +58,7 @@ window.addEventListener("DOMContentLoaded", (event) => {
         "genealogyReport": new GenealogyReportView(),
         "surnames": new SurnamesView(),
         "namecloud": new NameCloudView(),
+        "familynetwork3d": new FamilyNetwork3DView(),
         "webs": new WebsView(),
         "ccwebs": new CCWebsView(),
         "familygroup": new FamilyView(),
