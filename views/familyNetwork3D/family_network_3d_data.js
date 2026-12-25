@@ -2,16 +2,24 @@
  * 3D Family Network: loading the profiles, finding the links between them and sorting them into connected groups.
  */
 
+import { Kin, pairKey } from "./family_network_3d_kin.js";
+
 export const APP_ID = "FamilyNetwork3D";
 // WikiTree+ finds the people of a place or a surname in one request. Its rules (Help:WikiTree_Plus_API): make few, large
 // requests, never two at once.
 const WT_PLUS_SEARCH = `https://plus.wikitree.com/function/WTWebProfileSearch/${APP_ID}.json`;
 export const MAX_PEOPLE = 8000; // a search that finds more people than this is not loaded at all, to spare the server
-const KEYS_PER_REQUEST = 500; // getPeople takes 1000, but with the biographies that can take 40 seconds
+const KEYS_PER_REQUEST = 1000; // the most that getPeople takes
+const KEYS_WITH_BIOS = 500; // with the biographies, more than this at once takes too long
 const REQUESTS_AT_ONCE = 3; // to WikiTree, not WikiTree+
 const NUCLEAR_LIMIT = 1000; // the most relatives getPeople returns at once
-const MAX_NUCLEAR_PAGES = 5;
-const FEW_DEGREES = 3; // up to this many degrees, the relatives usually fit in one request, with all their details
+const PARENTS_PER_REQUEST = 100; // the most that getPeople takes when it looks for relatives
+const MAX_PAGES = 20; // of the numbers of relatives, of whom the nearest MAX_PEOPLE are loaded
+// Up to this many generations, the relatives usually fit in one request, with all their details. That isn't used for the
+// degrees, since the answer doesn't say who someone's parents are if it leaves them out: see findLeftOut.
+const FEW_GENERATIONS = { ancestors: 6, descendants: 4 };
+const MANY_PEOPLE = 2000; // the biographies of more people than this take too long: they are left out
+const RELATIVES = { relatives: "nuclear", ancestors: "ancestors", descendants: "descendants" }; // for getPeople
 
 const PROFILE_FIELDS = [
     "Id",
@@ -28,9 +36,14 @@ const PROFILE_FIELDS = [
     "DeathLocation",
     "Father",
     "Mother",
+    "BioFather",
+    "BioMother",
+    "DataStatus",
+    "ResearchStatus",
+    "Nicknames",
     "Gender",
     "Spouses",
-    "Bio",
+    "PhotoData",
 ].join(",");
 
 /** WikiTree IDs are written with spaces or underscores, and with or without a capital. */
@@ -43,8 +56,44 @@ export function normaliseId(id) {
 }
 
 export function displayName(p) {
+    if (p.isPrivate) return "Private person";
     const first = p.FirstName || p.RealName || "";
-    return [first, p.MiddleName, p.LastNameAtBirth || p.LastNameCurrent].filter(Boolean).join(" ") || p.Name;
+    return [first, p.MiddleName, surnames(p)].filter(Boolean).join(" ") || p.Name;
+}
+
+/** As WikiTree writes them: "(Jones) Smith" for someone born Jones and now called Smith, else just "Jones". */
+export function surnames({ LastNameAtBirth, LastNameCurrent }) {
+    const [birth, current] = [LastNameAtBirth, LastNameCurrent].map((name) => String(name || "").trim());
+    if (birth && current && birth.toLowerCase() !== current.toLowerCase()) return `(${birth}) ${current}`;
+    return birth || current;
+}
+
+/**
+ * Someone's parents. WikiTree's Father and Mother can be marked as non-biological, as after an adoption. The biological
+ * parents, if they are known, are then in BioFather and BioMother. Private ones have negative numbers.
+ * @returns {{id: number, biological: boolean, status: number}[]} status: 10 uncertain, 20 confident, 30 confirmed by DNA
+ */
+export function parentsOf(person) {
+    const parents = [];
+    for (const field of ["Father", "Mother"]) {
+        const [id, bioId] = [person[field], person[`Bio${field}`]].map((value) => Number(value) || 0);
+        const [status, bioStatus] = [field, `Bio${field}`].map((name) => Number(person.DataStatus?.[name]) || 0);
+        const hasOther = bioId !== 0 && bioId !== id;
+        if (id) parents.push({ id, biological: status !== 5 && !hasOther, status });
+        if (hasOther) parents.push({ id: bioId, biological: true, status: bioStatus });
+    }
+    return parents;
+}
+
+/**
+ * Which parents nobody has added to WikiTree yet: "father", "mother", "both" or "". WikiTree gives 0 for those, but null
+ * for parents hidden for privacy, who aren't missing. A biological parent counts as well as any other.
+ */
+export function missingParents(person) {
+    const [father, mother] = ["Father", "Mother"].map(
+        (field) => String(person[field]) === "0" && !Number(person[`Bio${field}`])
+    );
+    return father && mother ? "both" : father ? "father" : mother ? "mother" : "";
 }
 
 /** A WikiTree date without its unknown parts: "1742-00-00" is "1742", and "0000-00-00" is empty. */
@@ -54,9 +103,19 @@ export function dateText(date) {
         .replace(/(-00)+$/, "");
 }
 
-function yearOf(date) {
+export function yearOf(date) {
     return Number(String(date || "").slice(0, 4)) || 0;
 }
+
+/**
+ * Who someone's parents are, the same for every child of these two; or "" if neither is known. If only one is known, it's
+ * the family of that one. Private parents have numbers that change from one answer to the next, so they don't count.
+ */
+export function familyOf({ Father, Mother }) {
+    return [Father, Mother].filter((id) => Number(id) > 0).join("|");
+}
+
+const PRIVATE_ID = -1e9; // far from the small negative numbers that WikiTree gives to private people
 
 /** Something to tell the person using the app, rather than a fault. */
 export class SearchError extends Error {}
@@ -132,9 +191,20 @@ export class NetworkData {
         }
         const data = new NetworkData();
         data.addPeople(file.people);
+        for (const { searched, ...person } of file.privatePeople || []) {
+            data.people.set(person.Id, Object.assign(person, { Name: "", isPrivate: true }));
+            data.privateCount = Math.max(data.privateCount, PRIVATE_ID - person.Id);
+            if (searched) data.searched.add(person);
+        }
         data.truncated = Boolean(file.truncated);
         data.dataDate = String(file.dataDate || "");
         data.savedDate = String(file.saved || "").slice(0, 10);
+        data.show = RELATIVES[file.search?.show] ? file.search.show : "relatives";
+        data.withoutBios = Boolean(file.withoutBios);
+        for (const [one, other, type] of file.extraLinks || []) {
+            const [source, target] = [one, other].map((id) => data.people.get(Number(id)));
+            if (source && target) data.extraLinks.push({ source, target, type });
+        }
         for (const id of file.searched || []) if (data.byName.has(id)) data.searched.add(data.byName.get(id));
         data.build();
         const shownGroups = (file.shownGroups || []).filter((name) => data.groups.has(name));
@@ -150,9 +220,23 @@ export class NetworkData {
             shownGroups,
             truncated: this.truncated,
             dataDate: this.dataDate,
-            searched: [...this.searched].map((p) => normaliseId(p.Name)),
+            withoutBios: this.withoutBios,
+            extraLinks: this.extraLinks.map((l) => [l.source.Id, l.target.Id, l.type]),
+            searched: [...this.searched].filter((p) => !p.isPrivate).map((p) => normaliseId(p.Name)),
+            privatePeople: [...this.people.values()]
+                .filter((p) => p.isPrivate)
+                .map((p) => ({
+                    Id: p.Id,
+                    Gender: p.Gender,
+                    Father: p.Father,
+                    Mother: p.Mother,
+                    privateAs: p.privateAs,
+                    searched: this.searched.has(p) || undefined,
+                })),
             // What build() adds is left out, since it's worked out again.
-            people: [...this.people.values()].map(({ group, year, yearEstimated, ...profile }) => profile),
+            people: [...this.people.values()]
+                .filter((p) => !p.isPrivate)
+                .map(({ group, year, yearEstimated, ...profile }) => profile),
         });
     }
 
@@ -168,19 +252,114 @@ export class NetworkData {
         this.links = new Map(); // "Id|Id" => {source, target, type}
         this.groups = new Map(); // WikiTree ID of the group's first person => [profile]
         this.searched = new Set(); // the profiles whose IDs were asked for
+        this.familySizes = new Map(); // familyOf => how many children there are on WikiTree, once they have been counted
+        this.extraLinks = []; // {source, target, type}, for steps of a connection that nothing else shows
+        this.steps = new Map(); // Id => how many degrees or generations away someone is, if that is known
+        this.completeTo = 0; // everyone who is up to this many steps away has been loaded
+        this.privateCount = 0;
+        this.details = new Map(); // profile => a promise of more about them
+        this.show = "relatives"; // or "ancestors" or "descendants" of the people searched for
+        this.withoutBios = false;
         this.truncated = false;
         this.dataDate = ""; // how old the WikiTree+ data is, if it was used
         this.savedDate = ""; // when the file was saved, if this came from one
     }
 
-    async request(params) {
-        const data = await WikiTreeAPI.postToAPI({ appId: APP_ID, ...params }, this.signal);
+    async request(params, signal = this.signal) {
+        const data = await WikiTreeAPI.postToAPI({ appId: APP_ID, ...params }, signal);
         const result = data?.[0];
         if (!result) throw new Error("Unexpected answer from WikiTree.");
-        if (typeof result.status === "string" && result.status && !result.people && !result.matches) {
+        if (
+            typeof result.status === "string" &&
+            result.status &&
+            !["people", "path", "dnaTests", "connections"].some((key) => result[key])
+        ) {
             throw new Error(result.status);
         }
         return result;
+    }
+
+    /**
+     * More about one person, for their card: only asked for when they are chosen, and only once.
+     * @returns {Promise<object>}
+     */
+    detailsOf(profile) {
+        if (!this.details.has(profile)) {
+            const asked = this.request({
+                action: "getPeople",
+                keys: profile.Id,
+                // Some are in PROFILE_FIELDS too, but not in files saved before they were.
+                fields: "Id,Nicknames,PhotoData,DataStatus,ResearchStatus,Categories,Bio",
+                bioFormat: "html",
+            }).then((result) => result.people?.[profile.Id] || {});
+            asked.catch(() => this.details.delete(profile)); // so that it's tried again next time
+            this.details.set(profile, asked);
+        }
+        return this.details.get(profile);
+    }
+
+    /**
+     * Counts the children in the families these people were born into, whether they are in the graph or not, and keeps the
+     * numbers in familySizes. Those counted already aren't asked for again.
+     * @param {object[]} people
+     * @param {(done: number, all: number) => void} onProgress
+     * @param {AbortSignal} signal
+     */
+    async countFamilies(people, onProgress, signal) {
+        const families = new Map(); // familyOf => the numbers of the children
+        for (const family of people.map(familyOf)) {
+            if (family && !this.familySizes.has(family)) families.set(family, new Set());
+        }
+        // Those in the graph count even if WikiTree doesn't give their parents' children. Private people have another number
+        // in every answer, so they would count twice.
+        for (const person of this.people.values()) {
+            if (!person.isPrivate) families.get(familyOf(person))?.add(Number(person.Id));
+        }
+        // All the children of a couple are children of one of them.
+        const byParent = new Map();
+        for (const family of families.keys()) {
+            const parent = family.split("|")[0];
+            byParent.set(parent, [...(byParent.get(parent) || []), family]);
+        }
+        const parents = [...byParent.keys()];
+        const batches = [];
+        for (let i = 0; i < parents.length; i += PARENTS_PER_REQUEST) {
+            batches.push(parents.slice(i, i + PARENTS_PER_REQUEST));
+        }
+        let done = 0;
+        const worker = async () => {
+            while (batches.length) {
+                const keys = batches.shift();
+                try {
+                    let more = true;
+                    for (let page = 0; more && page < MAX_PAGES; page++) {
+                        const result = await this.request(
+                            {
+                                action: "getPeople",
+                                keys: keys.join(","),
+                                fields: "Id,Father,Mother",
+                                descendants: 1,
+                                limit: NUCLEAR_LIMIT,
+                                start: page * NUCLEAR_LIMIT,
+                            },
+                            signal
+                        );
+                        const found = Object.values(result.people || {});
+                        for (const child of found) families.get(familyOf(child))?.add(Number(child.Id));
+                        more = found.length > 0 && /^Maximum number/i.test(result.status || "");
+                    }
+                } catch (error) {
+                    batches.length = 0; // so that the other workers stop too
+                    throw error;
+                }
+                for (const family of keys.flatMap((parent) => byParent.get(parent))) {
+                    this.familySizes.set(family, families.get(family).size || 1);
+                }
+                done += keys.length;
+                onProgress(done, parents.length);
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(REQUESTS_AT_ONCE, batches.length) }, worker));
     }
 
     addPeople(profiles) {
@@ -234,90 +413,412 @@ export class NetworkData {
         await this.loadPeople(result.profiles);
     }
 
-    /** The people listed and their relatives up to `degrees` degrees away, in every direction (as in CC3). */
-    async loadIds(ids, degrees) {
+    /**
+     * The people listed and their relatives.
+     * @param {string[]} ids
+     * @param {number} degrees how many degrees in every direction (3 is the CC3), or how many generations
+     * @param {"relatives"|"ancestors"|"descendants"} show
+     * @param {boolean} spouses whether to add the husbands and wives of descendants
+     */
+    async loadIds(ids, degrees, show = "relatives", spouses = false) {
+        this.show = show;
         // Asking for many relatives with all their details is slow, so then only their numbers are asked for first.
-        const inOneGo = degrees <= FEW_DEGREES;
-        const found = new Set();
-        this.truncated = true;
-        for (let page = 0; page < MAX_NUCLEAR_PAGES; page++) {
-            this.onStatus(`Finding relatives… ${found.size ? found.size.toLocaleString("en") : ""}`);
-            const before = found.size;
+        const inOneGo = degrees <= FEW_GENERATIONS[show];
+        const found = this.steps;
+        const answers = []; // those with private people
+        const load = async (page, steps = degrees) => {
             const result = await this.request({
                 action: "getPeople",
                 keys: ids.join(","),
-                fields: inOneGo ? PROFILE_FIELDS : "Id",
-                nuclear: degrees,
+                // Private people can only be told apart by their families. There are none among someone's relatives.
+                fields: inOneGo
+                    ? `${PROFILE_FIELDS},Bio,Meta`
+                    : show === "relatives"
+                    ? "Id,Meta"
+                    : "Id,Meta,Father,Mother",
+                [RELATIVES[show]]: steps,
                 limit: NUCLEAR_LIMIT,
                 start: page * NUCLEAR_LIMIT,
             });
             const people = Object.values(result.people || {});
             // Private people have negative numbers.
-            for (const { Id } of people) if (Number(Id) > 0) found.add(Number(Id));
+            for (const { Id, Meta } of people) if (Number(Id) > 0) found.set(Number(Id), Number(Meta?.Degrees ?? 0));
+            if (people.some(({ Id }) => Number(Id) < 0)) answers.push(result);
+            // WikiTree sometimes leaves out the very people asked for, and gives only their numbers.
+            for (const { Id } of Object.values(result.resultByKey || {})) if (Number(Id) > 0) found.set(Number(Id), 0);
             if (inOneGo) this.addPeople(people);
             // A page can hold fewer people than its limit when there are more to come; the status tells.
-            if (!/^Maximum number/i.test(result.status || "") || found.size === before) {
-                this.truncated = false;
-                break;
+            return /^Maximum number/i.test(result.status || "") && people.length > 0;
+        };
+        this.onStatus(`Finding ${show}…`);
+        // See loadSmaller. The first pages are asked for together, to save time.
+        const smaller = show === "relatives" ? Array.from({ length: degrees - 1 }, (_, i) => degrees - 1 - i) : [];
+        const unfinished = []; // the smaller searches with more pages
+        let more = false;
+        await this.atOnce([degrees, ...smaller], async (steps) => {
+            const another = await load(0, steps);
+            if (steps === degrees) more = another;
+            else if (another) unfinished.push(steps);
+        });
+        for (let page = 1; more && page < MAX_PAGES; page += REQUESTS_AT_ONCE) {
+            this.onStatus(`Finding ${show}… ${found.size.toLocaleString("en")} so far`);
+            const pages = Array.from({ length: Math.min(REQUESTS_AT_ONCE, MAX_PAGES - page) }, (_, i) => page + i);
+            more = (await Promise.all(pages.map((page) => load(page)))).every(Boolean);
+        }
+        await this.loadSmaller(unfinished, load);
+        const nearest = [...found.keys()].sort((a, b) => found.get(a) - found.get(b)).slice(0, MAX_PEOPLE);
+        this.truncated = more || nearest.length < found.size;
+        this.completeTo = more ? -1 : this.truncated ? found.get(nearest.at(-1)) - 1 : degrees;
+        const missing = nearest.filter((id) => !this.people.has(id));
+        if (missing.length) await this.loadPeople(missing);
+        if (show === "relatives") await this.findLeftOut();
+        const privateIds = new Map(answers.flatMap((answer) => [...this.addPrivatePeople(answer)]));
+        if (show === "descendants" && spouses) {
+            const partners = this.partners();
+            if (partners.length) await this.loadPeople(partners);
+        }
+        for (const id of ids) {
+            const person = this.byName.get(id) || privateIds.get(id);
+            if (person) this.searched.add(person);
+        }
+        this.dropSparePrivatePeople();
+    }
+
+    /**
+     * WikiTree leaves people out of someone's relatives, even those with open profiles, when an unlisted child of theirs is
+     * among the relatives too. If the child is a degree further away, a search for fewer degrees still has the parent. Those
+     * searches are small, since each degree has far more people than the one before. This loads the rest of their pages.
+     * @param {number[]} sizes the numbers of degrees
+     * @param {(page: number, steps: number) => Promise<boolean>} load adds a page of people, and tells if there are more
+     */
+    async loadSmaller(sizes, load) {
+        const each = [...this.steps.values()];
+        const wanted = sizes.filter((steps) => each.filter((n) => n <= steps).length <= MAX_PEOPLE);
+        await this.atOnce(wanted, async (steps) => {
+            for (let page = 1; page < MAX_PAGES && (await load(page, steps)); page++);
+        });
+    }
+
+    /** Does something with each item, for a few of them at a time. If one fails, no more are begun. */
+    async atOnce(items, work) {
+        const waiting = [...items];
+        const worker = async () => {
+            while (waiting.length) {
+                try {
+                    await work(waiting.shift());
+                } catch (error) {
+                    waiting.length = 0;
+                    throw error;
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(REQUESTS_AT_ONCE, items.length) }, worker));
+    }
+
+    /**
+     * Others who were left out are found as the parents, husbands and wives of those who weren't: their own profiles do say
+     * who these are. They are at most one degree further away.
+     */
+    async findLeftOut() {
+        const added = new Set();
+        for (;;) {
+            const leftOut = new Map(); // and how far away they are, or those added who turn out to be nearer than that
+            for (const person of this.people.values()) {
+                const steps = this.steps.get(person.Id) + 1;
+                if (!(steps <= this.completeTo)) continue;
+                const { Father, Mother, BioFather, BioMother, Spouses } = person;
+                const spouses = Object.values(Spouses || {}).map((s) => s.Id);
+                for (const id of [Father, Mother, BioFather, BioMother, ...spouses].map(Number)) {
+                    const known = leftOut.get(id) ?? (added.has(id) ? this.steps.get(id) : Infinity);
+                    if (id > 0 && (added.has(id) || !this.steps.has(id)) && steps < known) leftOut.set(id, steps);
+                }
+            }
+            if (!leftOut.size || this.people.size + leftOut.size > MAX_PEOPLE) return;
+            for (const [id, steps] of leftOut) this.steps.set(id, steps);
+            const missing = [...leftOut.keys()].filter((id) => !added.has(id));
+            for (const id of missing) added.add(id);
+            if (missing.length) await this.loadPeople(missing);
+        }
+    }
+
+    /** The numbers of the husbands and wives of the descendants here, and of the other parents of their children. */
+    partners() {
+        const partners = new Set();
+        for (const p of this.people.values()) {
+            for (const s of Object.values(p.Spouses || {})) partners.add(Number(s.Id));
+            // The other parent of a child may not be entered as a spouse. The first person's own parents aren't wanted.
+            if (![p.Father, p.Mother].some((id) => this.people.has(Number(id)))) continue;
+            for (const id of [p.Father, p.Mother]) partners.add(Number(id));
+        }
+        return [...partners].filter((id) => id > 0 && !this.people.has(id));
+    }
+
+    /**
+     * The same people without those who are further away, so that a smaller search needn't ask WikiTree again.
+     * @param {number} steps how many degrees or generations, up to completeTo
+     * @param {boolean} spouses as for loadIds
+     */
+    within(steps, spouses) {
+        const { onStatus, signal, show, withoutBios, privateCount, familySizes, details, completeTo } = this;
+        const data = new NetworkData(onStatus, signal);
+        Object.assign(data, { show, withoutBios, privateCount, familySizes, details, completeTo, steps: this.steps });
+        const add = (person) => {
+            data.people.set(person.Id, person);
+            if (!person.isPrivate) data.byName.set(normaliseId(person.Name), person);
+        };
+        for (const [id, person] of this.people) if (this.steps.get(id) <= steps) add(person);
+        if (show === "descendants" && spouses) {
+            for (const id of data.partners()) if (this.people.has(id)) add(this.people.get(id));
+        }
+        data.searched = new Set(this.searched);
+        data.dropSparePrivatePeople();
+        return data;
+    }
+
+    /**
+     * Adds the private people of an answer, without names, joined to their parents and children.
+     * @returns {Map<string, object>} those who were asked for, by their WikiTree IDs
+     */
+    addPrivatePeople({ people, resultByKey }) {
+        const all = Object.values(people || {});
+        const asked = new Map();
+        for (const [key, { Id }] of Object.entries(resultByKey || {})) {
+            if (Number(Id) < 0) asked.set(Number(Id), normaliseId(key));
+        }
+        const found = new Map(); // by their numbers in this answer
+        for (const profile of all) {
+            const id = Number(profile.Id);
+            if (!(id < 0)) continue;
+            const person = this.privatePerson(profile, all, asked);
+            found.set(id, person);
+            this.steps.set(person.Id, Number(profile.Meta?.Degrees ?? 0));
+        }
+        for (const profile of all) {
+            const person = found.get(Number(profile.Id)) || this.people.get(Number(profile.Id));
+            if (!person) continue;
+            for (const field of ["Father", "Mother"]) {
+                const id = Number(profile[field]);
+                if (found.has(id)) person[field] = found.get(id).Id;
+                else if (person.isPrivate && id > 0) person[field] = id;
             }
         }
-        if (!inOneGo) await this.loadPeople([...found]);
-        for (const id of ids) if (this.byName.has(id)) this.searched.add(this.byName.get(id));
+        return new Map([...asked].filter(([id]) => found.has(id)).map(([id, key]) => [key, found.get(id)]));
+    }
+
+    /**
+     * Private people are only of use where they join others. So all of a person's private ancestors stay, but of the private
+     * relatives or descendants, only those whose family wouldn't be linked without them.
+     */
+    dropSparePrivatePeople() {
+        const queue = [...this.people.values()].filter((p) => p.isPrivate);
+        if (this.show === "ancestors" || !queue.length) return;
+        this.build();
+        const near = new Map([...this.people.values()].map((p) => [p, new Set()]));
+        for (const { source, target, type } of this.links.values()) {
+            if (type === "bio") continue;
+            near.get(source).add(target);
+            near.get(target).add(source);
+        }
+        // Without one of them, another may no longer be of use either, and joins the queue again.
+        for (const person of queue) {
+            if (!this.people.has(person.Id) || this.searched.has(person)) continue;
+            const family = [...near.get(person)];
+            if (!family.every((a, i) => family.slice(i + 1).every((b) => near.get(a).has(b)))) continue;
+            this.people.delete(person.Id);
+            for (const other of family) {
+                near.get(other).delete(person);
+                if (other.isPrivate) queue.push(other);
+            }
+        }
     }
 
     /** Loads the profiles with these numbers, a few requests at a time. */
     async loadPeople(ids) {
+        // Never some with and some without.
+        this.withoutBios ||= ids.length > MANY_PEOPLE;
+        const size = this.withoutBios ? KEYS_PER_REQUEST : KEYS_WITH_BIOS;
         const batches = [];
-        for (let i = 0; i < ids.length; i += KEYS_PER_REQUEST) batches.push(ids.slice(i, i + KEYS_PER_REQUEST));
+        for (let i = 0; i < ids.length; i += size) batches.push(ids.slice(i, i + size));
+        const fields = this.withoutBios ? PROFILE_FIELDS : `${PROFILE_FIELDS},Bio`;
         let done = 0;
         const report = () =>
             this.onStatus(`Loading profiles: ${done.toLocaleString("en")} of ${ids.length.toLocaleString("en")}…`);
-        const worker = async () => {
-            while (batches.length) {
-                const keys = batches.shift();
-                try {
-                    const result = await this.request({
-                        action: "getPeople",
-                        keys: keys.join(","),
-                        fields: PROFILE_FIELDS,
-                        limit: KEYS_PER_REQUEST,
-                    });
-                    this.addPeople(Object.values(result.people || {}));
-                } catch (error) {
-                    batches.length = 0; // so that the other workers stop too
-                    throw error;
-                }
-                done += keys.length;
-                report();
-            }
-        };
         report();
-        await Promise.all(Array.from({ length: Math.min(REQUESTS_AT_ONCE, batches.length) }, worker));
+        await this.atOnce(batches, async (keys) => {
+            const result = await this.request({
+                action: "getPeople",
+                keys: keys.join(","),
+                fields,
+                limit: size,
+            });
+            this.addPeople(Object.values(result.people || {}));
+            done += keys.length;
+            report();
+        });
     }
 
-    /** Works out the links, the groups and the years, once everyone is loaded. */
+    /**
+     * Asks WikiTree how two people are connected, and adds everyone between them.
+     * @param {string[]} ids of the two
+     * @param {number} relation as in getConnections: 0 is the shortest way
+     * @param {number} fewerThan only a way with fewer people than this is wanted
+     * @returns {Promise<?object[]>} the profiles from the first to the second; null, with nothing added, if it isn't shorter
+     */
+    async loadConnection(ids, relation, fewerThan = Infinity) {
+        const before = new Set(this.people.keys());
+        try {
+            return await this.addConnection(ids, relation, fewerThan);
+        } catch (error) {
+            // Nothing half done stays behind.
+            for (const [id, person] of this.people) {
+                if (before.has(id)) continue;
+                this.people.delete(id);
+                this.byName.delete(normaliseId(person.Name));
+            }
+            throw error;
+        }
+    }
+
+    async addConnection(ids, relation, fewerThan) {
+        this.onStatus("Looking for a connection on WikiTree…");
+        const result = await this.request({
+            action: "getConnections",
+            keys: ids.join(","),
+            relation,
+            fields: "Id,Name,Father,Mother",
+        });
+        const steps = result.path || [];
+        if (!steps.length) {
+            const wrong = /invalid key #(\d)/i.exec(result.status || "");
+            throw new SearchError(
+                wrong
+                    ? `WikiTree has no profile ${ids[wrong[1] - 1]}.`
+                    : "WikiTree found no connection like that between them."
+            );
+        }
+        if (steps.length >= fewerThan) return null;
+        const load = async (wanted) => {
+            const missing = [...new Set(wanted.map(Number))].filter((id) => id > 0 && !this.people.has(id));
+            if (missing.length) await this.loadPeople(missing);
+        };
+        await load(steps.map((step) => step.Id));
+        const path = steps.map((step) => this.people.get(Number(step.Id)) || this.privatePerson(step, steps));
+        // Brothers and sisters are joined by their parents, who aren't in the path.
+        const parents = [];
+        const isSibling = (step) => /sibling|brother|sister/i.test(step.pathType || "");
+        steps.forEach((step, i) => {
+            if (!i || !isSibling(step)) return;
+            for (const field of ["Father", "Mother"]) {
+                const id = Number(path[i][field]);
+                if (id > 0 && id === Number(path[i - 1][field])) parents.push(id);
+            }
+        });
+        await load(parents);
+
+        this.build();
+        steps.forEach((step, i) => {
+            if (!i) return;
+            const [from, to] = [path[i - 1], path[i]];
+            const { pairs } = this.kin.withSharedParents([from, to]);
+            if (pairs.size) return;
+            // Something hidden for privacy: only WikiTree's word for this step is known.
+            const type = step.pathType || "";
+            if (/parent|father|mother/i.test(type)) this.extraLinks.push({ source: to, target: from, type: "parent" });
+            else if (/child|son|daughter/i.test(type))
+                this.extraLinks.push({ source: from, target: to, type: "parent" });
+            else this.extraLinks.push({ source: from, target: to, type: isSibling(step) ? "sibling" : "spouse" });
+        });
+        this.build();
+        return path;
+    }
+
+    /**
+     * Stands for someone whose profile is private. WikiTree gives them -1, -2 and so on, starting again in every answer, so
+     * those numbers mean nothing outside it, and they get one here that nobody else has. What is known is whose father or
+     * mother they are: that gives their gender, and tells whether they are here already.
+     * @param {object} step the profile as WikiTree gives it
+     * @param {object[]} steps everyone in the same answer
+     * @param {Map<number, string>} asked the WikiTree IDs of those who were asked for
+     */
+    privatePerson(step, steps, asked = new Map()) {
+        const childOf = (id, field) => steps.find((s) => Number(s[field]) === Number(id));
+        const describe = (id) => {
+            if (Number(id) > 0) return String(id);
+            if (asked.has(Number(id))) return asked.get(Number(id));
+            const field = ["Father", "Mother"].find((name) => childOf(id, name));
+            const child = field && describe(childOf(id, field).Id);
+            return child ? `${field} of ${child}` : "";
+        };
+        const privateAs = describe(step.Id);
+        const known = privateAs && [...this.people.values()].find((p) => p.privateAs === privateAs);
+        if (known) return known;
+        this.privateCount++;
+        const Gender = privateAs.startsWith("Father of") ? "Male" : privateAs.startsWith("Mother of") ? "Female" : "";
+        const person = { Id: PRIVATE_ID - this.privateCount, Name: "", isPrivate: true, privateAs, Gender };
+        this.people.set(person.Id, person);
+        return person;
+    }
+
+    /** The DNA tests connected to someone, each with the person who took it. */
+    async dnaTestsOf(profile) {
+        const result = await this.request({ action: "getConnectedDNATestsByProfile", key: profile.Name });
+        return result.dnaTests || [];
+    }
+
+    /** The WikiTree IDs of everyone connected to one test of someone. */
+    async connectedByTest(takerName, testId) {
+        const result = await this.request({
+            action: "getConnectedProfilesByDNATest",
+            key: takerName,
+            dna_id: testId,
+        });
+        return (result.connections || []).map((c) => Number(c.Id));
+    }
+
+    /** Works out the links, the groups and the years, once everyone is loaded; and again if more people are added. */
     build() {
+        this.links.clear();
+        for (const person of this.people.values()) person.group = undefined;
         for (const person of this.people.values()) {
-            const father = this.people.get(Number(person.Father));
-            const mother = this.people.get(Number(person.Mother));
-            if (father) this.addLink(father, person, "parent");
-            if (mother) this.addLink(mother, person, "parent");
-            if (father && mother) this.addLink(father, mother, "spouse");
+            const parents = parentsOf(person);
+            for (const { id, biological, status } of parents) {
+                const parent = this.people.get(id);
+                if (parent)
+                    this.addLink(parent, person, "parent", { nonBiological: !biological, byDna: status === 30 });
+            }
+            // The two parents belong together, and so do the two biological ones.
+            const couples = [[person.Father, person.Mother], parents.filter((p) => p.biological).map((p) => p.id)];
+            for (const couple of couples) {
+                const [one, other] = couple.map((id) => this.people.get(Number(id)));
+                if (one && other) this.addLink(one, other, "spouse");
+            }
             for (const s of Object.values(person.Spouses || {})) {
                 const spouse = this.people.get(Number(s.Id));
                 if (spouse) this.addLink(person, spouse, "spouse");
             }
         }
+        for (const { source, target, type } of this.extraLinks) this.addLink(source, target, type);
+        this.kin = new Kin(this.people.values(), this.links.values());
         this.buildGroups();
         this.addBiographyLinks();
         this.computeYears();
+        this.addNumbers();
     }
 
     /** One link per pair: the first one found is kept, so a biography link never hides a family one. */
-    addLink(a, b, type) {
+    addLink(a, b, type, { nonBiological = false, byDna = false } = {}) {
         if (a === b) return;
-        const key = a.Id < b.Id ? `${a.Id}|${b.Id}` : `${b.Id}|${a.Id}`;
-        if (!this.links.has(key)) this.links.set(key, { source: a, target: b, type });
+        const key = pairKey(a, b);
+        if (!this.links.has(key)) this.links.set(key, { source: a, target: b, type, nonBiological, byDna });
+    }
+
+    /** Ahnentafel numbers for ancestors, and d'Aboville numbers for descendants, from the first person searched for. */
+    addNumbers() {
+        this.numbers = new Map(); // profile => {numbers, more}
+        this.root = this.searched.values().next().value || null;
+        if (!this.root) return;
+        if (this.show === "ancestors") this.numbers = this.kin.ahnentafel(this.root);
+        if (this.show === "descendants") this.numbers = this.kin.dAboville(this.root);
     }
 
     /** Groups of people connected by family links (biography links don't join groups). */
@@ -335,15 +836,16 @@ export class NetworkData {
         for (const first of this.people.values()) {
             if (first.group || !neighbours.has(first)) continue;
             const members = [first];
-            first.group = first.Name;
+            const name = first.Name || String(first.Id); // private people have no name
+            first.group = name;
             for (let i = 0; i < members.length; i++) {
                 for (const next of neighbours.get(members[i])) {
                     if (next.group) continue;
-                    next.group = first.Name;
+                    next.group = name;
                     members.push(next);
                 }
             }
-            found.push([first.Name, members]);
+            found.push([name, members]);
         }
         this.groups = new Map(found.sort((a, b) => b[1].length - a[1].length));
     }
@@ -388,7 +890,7 @@ export class NetworkData {
         const searched = members.filter((p) => this.searched.has(p));
         if (searched.length) {
             const others = searched.length > 1 ? ` + ${searched.length - 1} more` : "";
-            return `${displayName(searched[0])} (${searched[0].Name})${others}`;
+            return `${displayName(searched[0])} (${searched[0].Name || searched[0].privateAs})${others}`;
         }
         const surnames = new Map();
         let from = Infinity;
@@ -460,7 +962,7 @@ export class NetworkData {
         return {
             groupCount: wanted.size,
             nodes,
-            links: links.map((l) => ({ source: index.get(l.source), target: index.get(l.target), type: l.type })),
+            links: links.map((l) => ({ ...l, source: index.get(l.source), target: index.get(l.target) })),
         };
     }
 }

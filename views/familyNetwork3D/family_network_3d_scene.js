@@ -3,7 +3,8 @@
  * those of a tree; the two other axes are only used to spread people out so that linked people are near each other.
  */
 
-import { displayName } from "./family_network_3d_data.js";
+import { displayName, missingParents, surnames } from "./family_network_3d_data.js";
+import { Motion } from "./family_network_3d_motion.js";
 
 // three.js is only downloaded when a graph is first drawn, so it costs the other Tree Apps nothing.
 // The controls import this same build of three.js, so there is only one copy of it.
@@ -12,16 +13,43 @@ const LINES_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/lines
 const CONTROLS_URL = "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js/+esm";
 
 // Chosen to stay distinct on the dark background for colour-blind people too.
-export const LINK_COLOURS = { parent: "#d9b45b", spouse: "#b18cff", bio: "#2f9f86" };
+export const LINK_COLOURS = { parent: "#d9b45b", spouse: "#b18cff", sibling: "#e6ede4", bio: "#2f9f86" };
+// The same bricks as in CC7 Views and the WikiTree Browser Extension, by what missingParents gives. The colours are for
+// the glow around them.
+const bricks = (colour) => new URL(`../cc7/images/${colour}_bricks_small.jpg`, import.meta.url).href;
+export const BRICK_WALLS = {
+    father: { picture: bricks("blue"), colour: "#2f8fe6", text: "no father" },
+    mother: { picture: bricks("pink"), colour: "#ff7ab8", text: "no mother" },
+    both: { picture: bricks("purple"), colour: "#9a5cf0", text: "neither parent" },
+};
+const BRICK_SIZE = 1.8; // compared with the dots, which they cover
 const UNITS_PER_YEAR = 4;
 const BACKGROUND = "#12251e"; // about the middle of the gradient in the style sheet: what is far away fades into it
 const RING_COLOUR = "#3d6353";
 const DIMMED = 0.13; // how much of their colour people and links keep while others are picked out
-const LINK_WIDTH = { parent: 1.5, spouse: 1.5, bio: 1 };
+const LINK_WIDTH = { parent: 1.5, spouse: 1.5, sibling: 1.5, bio: 1 };
 const PICK_REACH = 12; // a click or the pointer picks the nearest person within this many pixels
 const LABEL_HEIGHT = 14; // in pixels, as are the next two: the rough size of the labels, to stop them overlapping
 const LABEL_LETTER = 6.2;
 const LABEL_CELL = 10;
+const PHOTO_PIXELS = { min: 24, max: 84 }; // how wide the photos are drawn, depending on how near the person is
+const PHOTO_SIZE = 4.4; // compared with the radius of the dot
+const MAX_PHOTOS = 80; // at once
+const WIKITREE = "https://www.wikitree.com";
+// How the glow around a dot and the haze of a cloud fade, for spot().
+const GLOW = [
+    [0, 0.55],
+    [0.35, 0.2],
+    [1, 0],
+];
+const HAZE = [
+    [0, 0.5],
+    [0.3, 0.44],
+    [0.6, 0.2],
+    [0.85, 0.05],
+    [1, 0],
+];
+const CLOUD_SIZE = 14; // the radius of the haze around someone, compared with the radius of their dot
 const ZOOM_REACH = 60; // zooming goes to the person nearest the pointer, if there is one this near
 const DRAG_PIXELS = 5; // a press that moves further than this is a drag, not a click
 
@@ -35,7 +63,7 @@ export async function loadThree() {
     return Object.assign({ THREE, OrbitControls: controls.OrbitControls }, ...lines);
 }
 
-function genderColour(gender) {
+export function genderColour(gender) {
     if (/^female/i.test(gender || "")) return "#ff9ec0";
     if (/^male/i.test(gender || "")) return "#8fb8ff";
     return "#cfd9c8";
@@ -67,10 +95,16 @@ export class NetworkScene {
      * @param {HTMLElement} root the element to draw in
      * @param {{groupCount: number, nodes: object[], links: object[]}} graph from NetworkData.graphOf
      * @param {?(profile: object) => string} colourOf gives the colour of a person's dot; without it, men and women differ
-     * @param {(profile: object|null, family: object) => void} onSelect called when a person is chosen, with the people of
-     *   the graph who are their parents, spouses and children, or when nobody is any more (null)
+     * @param {object} options
+     * @param {(profile: object|null, family: object) => void} options.onSelect called when a person is chosen, with the
+     *   people of the graph who are their parents, spouses and children, or when nobody is any more (null)
+     * @param {(profile: object|null) => ?object} options.overlayFor what to pick out when that person, or nobody, is
+     *   chosen: {people: Set of profiles, link: (link, one, other) => whether it's lit, colours: ?Map, notes: ?Map of
+     *   texts}; or null for their close family
+     * @param {Map<object, {numbers: string[], more: boolean}>} options.numbers shown before the names
+     * @param {?object} options.start the profile that everything starts from, whose name is outlined
      */
-    constructor(lib, root, graph, colourOf, onSelect) {
+    constructor(lib, root, graph, colourOf, { onSelect, overlayFor, numbers, start }) {
         this.lib = lib;
         this.THREE = lib.THREE;
         this.root = root;
@@ -79,11 +113,22 @@ export class NetworkScene {
         this.groupCount = graph.groupCount;
         this.colourOf = colourOf || ((profile) => genderColour(profile.Gender));
         this.onSelect = onSelect;
+        this.overlayFor = overlayFor;
+        this.overlay = null;
+        this.numbers = numbers;
+        this.start = start;
+        this.shownPhotos = new Map(); // label => where its photo is
         this.needsDrawing = true;
         this.shownLabels = new Set();
         this.selected = -1; // the index of the person chosen, if any
         this.hovered = -1;
+        this.spotlit = -1;
         this.found = new Set(); // the indexes of the people found by name
+        this.walls = null; // the blocks of bricks, once they have been asked for
+        this.wallsShown = false;
+        this.shapeColours = null; // by profile, if the shape that people are in gives them others
+        this.covered = { left: 0, top: 0 }; // how much of the view is under a box in its corner: 0 to 1
+        this.background = new lib.THREE.Color(BACKGROUND).toArray();
 
         this.canvas = document.createElement("canvas");
         this.labelsRoot = document.createElement("div");
@@ -95,6 +140,7 @@ export class NetworkScene {
         this.addPeople();
         this.addLinks();
         this.addTimeRings();
+        this.motion = new Motion(this);
         this.addEvents();
 
         this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -128,7 +174,12 @@ export class NetworkScene {
             .force("spouses", spouseForce(spouses, 35))
             .stop()
             .tick(this.nodes.length > 1500 ? 120 : 300);
-        this.positions = this.nodes.map((n) => new THREE.Vector3(n.x, n.y, -n.year * UNITS_PER_YEAR));
+        this.positions = this.nodes.map((n) => new THREE.Vector3(n.x, n.y, this.levelOf(n.year)));
+    }
+
+    /** How high a year is. */
+    levelOf(year) {
+        return -year * UNITS_PER_YEAR;
     }
 
     setUpScene(OrbitControls) {
@@ -164,8 +215,9 @@ export class NetworkScene {
 
     /** Back to seeing everything. At the start (`opening`), the view swings in from further away. */
     resetView(opening = false) {
-        const direction = new this.THREE.Vector3(0, -1, 0.22).normalize();
-        const { centre, distance } = this.viewOfAll(direction);
+        const { points, centre: middle, direction } = this.motion.frame();
+        direction.normalize();
+        const { centre, distance } = this.viewOf(points, middle, direction, this.uncovered());
         const position = direction.multiplyScalar(distance).add(centre);
         if (opening) {
             this.controls.target.copy(centre);
@@ -174,29 +226,69 @@ export class NetworkScene {
         this.glideTo(position, centre, opening ? 1800 : 700);
     }
 
-    /** The point to look at from this direction, and how far from it to be, for everyone and all the rings to fit. */
-    viewOfAll(direction) {
+    /** What to keep free at each edge: what is covered there, and for a shape, room for its headings and the key. */
+    uncovered() {
+        if (!this.motion.shape) return this.covered;
+        const { left, top } = this.covered;
+        const side = 34 / this.width;
+        return { left: left + side, right: side, top: top + 40 / this.height, bottom: 56 / this.height };
+    }
+
+    /** How much of the view is covered by a box in its corner, of so many pixels: at its side, or on a phone, at the top. */
+    coverOf({ width, height }) {
+        const beside = width < this.width / 2;
+        return { left: beside ? width / this.width : 0, top: beside ? 0 : height / this.height };
+    }
+
+    /** Moves the view, without turning it, to show these people beside or under a box in its corner, of so many pixels. */
+    glideToPeople(people, box) {
+        const points = this.motion.goals.filter((_, i) => people.has(this.nodes[i].profile));
+        if (!points.length) return;
+        const { position, target } = this.glide?.to || { position: this.camera.position, target: this.controls.target };
+        const direction = position.clone().sub(target).normalize();
+        const middle = new this.THREE.Box3().setFromPoints(points).getCenter(new this.THREE.Vector3());
+        const view = this.viewOf(points, middle, direction, this.coverOf(box));
+        const distance = Math.max(view.distance * 1.6, Math.min(this.radius * 0.6, 200)); // with room for the names
+        this.glideTo(direction.multiplyScalar(distance).add(view.centre), view.centre, 1200);
+    }
+
+    /**
+     * The point to look at from this direction, and how far from it to be, for all these points to fit.
+     * @param middle the middle of the points
+     * @param covered how much of the width is covered at the left and right, and of the height at the top and bottom: 0 to 1
+     */
+    viewOf(points, middle, direction, covered = { left: 0, top: 0 }) {
         const { Vector3 } = this.THREE;
         const right = new Vector3().crossVectors(this.camera.up, direction).normalize();
         const up = new Vector3().crossVectors(direction, right);
-        const tall = Math.tan((this.camera.fov * Math.PI) / 360);
-        const wide = tall * this.camera.aspect;
-        const corners = [...this.positions, ...this.ringPoints].map((p) => p.clone().sub(this.centre));
-        // The near side of the rings looks lower than the far side looks high, so the middle of the picture isn't the
-        // middle of the graph: the two edges are fitted separately, and the camera is moved up or down to suit both.
-        let sides = 0;
-        let above = -Infinity;
-        let below = -Infinity;
-        for (const corner of corners) {
-            const near = corner.dot(direction);
-            const height = corner.dot(up) / tall;
-            sides = Math.max(sides, Math.abs(corner.dot(right)) / wide + near);
-            above = Math.max(above, height + near);
-            below = Math.max(below, near - height);
-        }
-        const distance = Math.max(sides, (above + below) / 2, this.controls.minDistance) * 1.06;
-        const centre = up.multiplyScalar(((above - below) / 2) * tall).add(this.centre);
-        return { centre, distance: Math.min(distance, this.controls.maxDistance) };
+        const half = Math.tan((this.camera.fov * Math.PI) / 360);
+        const { left, top, right: end = 0, bottom = 0 } = covered;
+        const across = half * this.camera.aspect;
+        const corners = points.map((p) => {
+            const corner = p.clone().sub(middle);
+            return { x: corner.dot(right), y: corner.dot(up), near: corner.dot(direction) };
+        });
+        // What is near looks bigger, so each edge is fitted on its own, and the camera is moved to suit them all. `low` and
+        // `high` are how far the view goes to each side of its middle, for each unit of distance.
+        const fit = (axis, low, high) => {
+            let below = -Infinity;
+            let above = -Infinity;
+            for (const corner of corners) {
+                below = Math.max(below, low * corner.near - corner[axis]);
+                above = Math.max(above, high * corner.near + corner[axis]);
+            }
+            const middleAt = (distance) => (above - high * distance + low * distance - below) / 2;
+            return { distance: (above + below) / (low + high), middleAt };
+        };
+        const wide = fit("x", across * (1 - 2 * left), across * (1 - 2 * end));
+        const tall = fit("y", half * (1 - 2 * bottom), half * (1 - 2 * top));
+        const { minDistance, maxDistance } = this.controls;
+        const distance = Math.min(Math.max(wide.distance, tall.distance, minDistance) * 1.06, maxDistance);
+        const centre = up
+            .multiplyScalar(tall.middleAt(distance))
+            .addScaledVector(right, wide.middleAt(distance))
+            .add(middle);
+        return { centre, distance };
     }
 
     /** Moves the camera smoothly, or at once for people who have asked their computer for less movement. */
@@ -223,7 +315,7 @@ export class NetworkScene {
 
     /** Brings a person to the middle of the view, coming nearer if they are far away. */
     glideToPerson(index) {
-        const target = this.positions[index];
+        const target = this.motion.goals[index];
         const offset = this.camera.position.clone().sub(this.controls.target);
         offset.setLength(Math.min(offset.length(), Math.max(this.radius * 0.9, 250)));
         this.glideTo(target.clone().add(offset), target, 900);
@@ -244,6 +336,7 @@ export class NetworkScene {
         let nearest = -1;
         let best = reach;
         for (let i = 0; i < this.positions.length; i++) {
+            if (!this.motion.isHere(i)) continue;
             point.copy(this.positions[i]).project(this.camera);
             if (Math.abs(point.z) > 1) continue;
             const distance = Math.hypot(
@@ -260,6 +353,11 @@ export class NetworkScene {
 
     /** The index of the person under the pointer, or nearly, or -1. */
     personAt(event) {
+        const rect = this.canvas.getBoundingClientRect();
+        const [x, y] = [event.clientX - rect.left, event.clientY - rect.top];
+        for (const [label, { left, top, width }] of this.shownPhotos) {
+            if (Math.hypot(x - left - width / 2, y - top - width / 2) < width / 2) return this.labels.indexOf(label);
+        }
         const pointer = this.pointerAt(event);
         this.raycaster ||= new this.THREE.Raycaster();
         this.raycaster.setFromCamera(pointer, this.camera);
@@ -300,8 +398,13 @@ export class NetworkScene {
     addPeople() {
         const { THREE } = this;
         const size = Math.min(Math.max(this.radius * 0.011, 3.5), 9);
+        this.dotSize = size;
         const geometry = new THREE.SphereGeometry(1, 20, 14);
         this.spheres = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), this.nodes.length);
+        this.spheres.frustumCulled = false; // people move
+        // Their colours now, and those of their glows: all red, green and blue one after the other.
+        this.tints = new Float32Array(this.nodes.length * 3);
+        this.glowTints = new Float32Array(this.nodes.length * 3);
         const linked = new Array(this.nodes.length).fill(0);
         for (const { source, target } of this.links) {
             linked[source]++;
@@ -317,33 +420,191 @@ export class NetworkScene {
 
             const label = document.createElement("button");
             label.type = "button";
-            label.className = "fn3d-label";
-            label.textContent = [profile.FirstName || profile.RealName, profile.LastNameAtBirth]
-                .filter(Boolean)
-                .join(" ");
-            label.title = `${displayName(profile)} (${profile.Name})`;
+            label.className = this.labelClass(profile);
+            const number = document.createElement("b");
+            const { numbers = [], more = false } = this.numbers.get(profile) || {};
+            number.textContent = numbers.length ? `${numbers[0]}${numbers.length > 1 || more ? "+" : ""} ` : "";
+            const note = document.createElement("i"); // such as how much DNA is shared
+            const name = [profile.FirstName || profile.RealName, surnames(profile)].filter(Boolean).join(" ");
+            label.append(number, name || displayName(profile), note);
+            const wall = BRICK_WALLS[missingParents(profile)];
+            const id = profile.Name && ` (${profile.Name})`;
+            label.title = `${displayName(profile)}${id}${wall ? `: ${wall.text} on WikiTree` : ""}`;
             label.addEventListener("click", () => this.select(i));
             label.style.display = "none";
             this.labelsRoot.appendChild(label);
-            return { element: label, position: this.positions[i], priority: 0, size: scale };
+            const photo = profile.PhotoData?.url;
+            return {
+                index: i,
+                element: label,
+                position: this.positions[i],
+                priority: 0,
+                size: scale,
+                beside: 1,
+                note,
+                photo,
+            };
         });
         this.scene.add(this.spheres);
         this.addGlow(size);
     }
 
-    /** A soft glow around everyone. */
-    addGlow(size) {
+    labelClass(profile, extra = "") {
+        return ["fn3d-label", profile === this.start && "fn3d-start", extra].filter(Boolean).join(" ");
+    }
+
+    /** Shows the people with a parent missing as blocks of bricks, and dims everyone else; or stops doing so. */
+    showWalls(on) {
+        if (on && !this.walls) this.addWalls();
+        this.wallsShown = on;
+        for (const { people } of this.walls || []) {
+            for (const i of people) this.labels[i].beside = on ? BRICK_SIZE * Math.SQRT2 : 1; // clear of the corners
+        }
+        this.emphasise();
+    }
+
+    /** The walls and the clouds belong to people's places in the family, so they go when people do. */
+    showExtras() {
+        const opacity = this.motion.treeOpacity ?? 1;
+        for (const { mesh } of this.walls || []) mesh.visible = this.wallsShown && opacity === 1;
+        if (!this.clouds) return;
+        this.clouds.visible = opacity > 0;
+        this.clouds.material.opacity = opacity * (this.nodes.length > 1500 ? 0.75 : 1);
+    }
+
+    addWalls() {
         const { THREE } = this;
+        const geometry = new THREE.BoxGeometry(2, 2, 2);
+        geometry.rotateX(Math.PI / 2); // so that the rows of bricks are level
+        const matrix = new THREE.Matrix4();
+        this.walls = [];
+        for (const [kind, { picture, colour }] of Object.entries(BRICK_WALLS)) {
+            const people = [...this.nodes.keys()].filter((i) => missingParents(this.nodes[i].profile) === kind);
+            if (!people.length) continue;
+            const map = new THREE.TextureLoader().load(picture, () => (this.needsDrawing = true));
+            map.colorSpace = THREE.SRGBColorSpace;
+            const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial({ map }), people.length);
+            people.forEach((person, i) => {
+                const scale = this.labels[person].size * BRICK_SIZE;
+                mesh.setMatrixAt(i, matrix.makeScale(scale, scale, scale).setPosition(this.motion.home[person]));
+            });
+            this.scene.add(mesh);
+            this.walls.push({ mesh, people, colour: new THREE.Color(colour) });
+        }
+    }
+
+    /**
+     * A hazy cloud of colour for each place, such as each country, around everyone from there. Each person has a puff of
+     * haze, and there are more along each link between two people of the same place, so that a family from one place is
+     * wrapped in one cloud. Where puffs of one colour overlap, the brighter wins rather than their adding up, so that the cloud is
+     * even all through and shows no puffs inside it.
+     * @param {?Map<object, string>} colours by profile
+     */
+    showClouds(colours) {
+        const { THREE } = this;
+        this.clouds?.geometry.dispose();
+        this.clouds?.material.map.dispose();
+        this.clouds?.material.dispose();
+        this.clouds?.removeFromParent();
+        this.clouds = null;
+        this.needsDrawing = true;
+        if (!colours) return;
+        const many = this.nodes.length > 1500;
+        const points = [];
+        const sizes = [];
+        this.cloudPeople = []; // for each puff, the people whose puff it is
+        this.cloudColours = [];
+        // The sizes of points are reckoned for a view of 90 degrees.
+        const wider = 1 / Math.tan((this.camera.fov * Math.PI) / 360);
+        const placeColour = this.nodes.map(({ profile }) => colours.get(profile));
+        const rgb = new Map([...new Set(placeColour)].filter(Boolean).map((c) => [c, new THREE.Color(c).toArray()]));
+        const add = (position, size, people, colour) => {
+            points.push(position.x, position.y, position.z);
+            sizes.push(size * 2 * wider);
+            this.cloudPeople.push(people);
+            this.cloudColours.push(rgb.get(colour));
+        };
+        this.nodes.forEach((node, i) => {
+            if (placeColour[i]) add(this.motion.home[i], this.labels[i].size * CLOUD_SIZE, [i], placeColour[i]);
+        });
+        // Puffs along the links between people of the same place join their clouds into one.
+        const along = new THREE.Vector3();
+        for (const { source, target } of this.links) {
+            const colour = placeColour[source];
+            if (!colour || placeColour[target] !== colour) continue;
+            const size = ((this.labels[source].size + this.labels[target].size) / 2) * CLOUD_SIZE;
+            const length = this.motion.home[source].distanceTo(this.motion.home[target]);
+            const steps = Math.min(Math.floor(length / (size * (many ? 0.6 : 0.3))), many ? 6 : 16);
+            for (let step = 1; step <= steps; step++) {
+                along.lerpVectors(this.motion.home[source], this.motion.home[target], step / (steps + 1));
+                add(along, size * 0.9, [source, target], colour);
+            }
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+        geometry.setAttribute("puff", new THREE.Float32BufferAttribute(sizes, 1));
+        geometry.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(sizes.length * 4), 4));
+        const material = new THREE.PointsMaterial({
+            size: 1,
+            map: this.spot(HAZE),
+            vertexColors: true,
+            // The brighter of the puff and what is behind it, rather than a mixture: puffs of one colour don't add up.
+            blending: THREE.CustomBlending,
+            blendEquation: THREE.MaxEquation,
+            premultipliedAlpha: true, // so that the edges of the puffs fade out
+            depthWrite: false,
+            depthTest: false,
+            fog: false,
+        });
+        // Points are all of one size unless the shader is told otherwise.
+        material.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader
+                .replace("uniform float size;", "uniform float size; attribute float puff;")
+                .replace("gl_PointSize = size;", "gl_PointSize = size * puff;");
+        };
+        this.clouds = new THREE.Points(geometry, material);
+        // Not "transparent", so that it is drawn first of all, behind everything else.
+        this.clouds.renderOrder = -1;
+        this.clouds.frustumCulled = false;
+        this.scene.add(this.clouds);
+        this.emphasise();
+    }
+
+    /** Someone's photo in a circle, only made when it's first shown. The pointer goes through it to the graph. */
+    photoOf(label) {
+        if (!label.picture) {
+            const picture = document.createElement("img");
+            picture.className = "fn3d-photo";
+            picture.alt = "";
+            picture.style.borderColor = `#${this.colours[this.labels.indexOf(label)].getHexString()}`;
+            picture.addEventListener("error", () => {
+                label.photo = ""; // the dot is shown instead
+                picture.remove();
+                this.needsDrawing = true;
+            });
+            picture.classList.toggle("fn3d-dimmed", label.element.classList.contains("fn3d-dimmed"));
+            picture.src = WIKITREE + encodeURI(label.photo);
+            this.labelsRoot.prepend(picture);
+            label.picture = picture;
+        }
+        return label.picture;
+    }
+
+    /** A round white spot that fades outwards: `stops` are [how far from the middle, how opaque]. */
+    spot(stops) {
         const picture = document.createElement("canvas");
         picture.width = picture.height = 64;
         const context = picture.getContext("2d");
         const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
-        gradient.addColorStop(0, "rgba(255, 255, 255, 0.55)");
-        gradient.addColorStop(0.35, "rgba(255, 255, 255, 0.2)");
-        gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+        for (const [distance, opacity] of stops) gradient.addColorStop(distance, `rgba(255, 255, 255, ${opacity})`);
         context.fillStyle = gradient;
         context.fillRect(0, 0, 64, 64);
-        this.glowPicture = new THREE.CanvasTexture(picture);
+        return new this.THREE.CanvasTexture(picture);
+    }
+
+    /** A soft glow around everyone. */
+    addGlow(size) {
+        const { THREE } = this;
 
         const geometry = new THREE.BufferGeometry().setFromPoints(this.positions);
         geometry.setAttribute(
@@ -355,7 +616,7 @@ export class NetworkScene {
         );
         const material = new THREE.PointsMaterial({
             size: size * 9,
-            map: this.glowPicture,
+            map: this.spot(GLOW),
             vertexColors: true,
             blending: THREE.AdditiveBlending,
             transparent: true,
@@ -365,6 +626,7 @@ export class NetworkScene {
             fog: false,
         });
         this.glows = new THREE.Points(geometry, material);
+        this.glows.frustumCulled = false;
         this.scene.add(this.glows);
     }
 
@@ -376,8 +638,10 @@ export class NetworkScene {
         const { THREE } = this;
         const pieces = this.links.length > 3000 ? 6 : 14;
         this.lines = [];
-        for (const [type, colour] of Object.entries(LINK_COLOURS)) {
-            const links = this.links.filter((l) => l.type === type);
+        const kinds = Object.keys(LINK_COLOURS).map((type) => [type, false]);
+        for (const [type, dashed] of [...kinds, ["parent", true]]) {
+            const colour = LINK_COLOURS[type];
+            const links = this.links.filter((l) => l.type === type && Boolean(l.nonBiological) === dashed);
             if (!links.length) continue;
             const count = type === "parent" ? pieces : 1;
             const points = [];
@@ -394,18 +658,26 @@ export class NetworkScene {
                 const path = count > 1 ? curve.getPoints(count) : [from, to];
                 for (let i = 0; i < count; i++) points.push(...path[i].toArray(), ...path[i + 1].toArray());
             }
-            const lines = this.addLines(points, colour, LINK_WIDTH[type]);
+            const lines = this.addLines(points, colour, LINK_WIDTH[type], dashed);
             this.lines.push({ lines, links, count, colour: new THREE.Color(colour) });
         }
         this.colourLinks(() => true);
     }
 
     /** @param {number[]} points x, y and z of both ends of each piece */
-    addLines(points, colour, width) {
+    addLines(points, colour, width, dashed = false) {
         const { LineSegments2, LineSegmentsGeometry, LineMaterial } = this.lib;
         const geometry = new LineSegmentsGeometry().setPositions(points);
-        const material = new LineMaterial({ color: colour, linewidth: width, fog: true });
+        const material = new LineMaterial({
+            color: colour,
+            linewidth: width,
+            fog: true,
+            dashed,
+            dashSize: 6,
+            gapSize: 5,
+        });
         const lines = new LineSegments2(geometry, material);
+        if (dashed) lines.computeLineDistances();
         this.scene.add(lines);
         return lines;
     }
@@ -431,61 +703,108 @@ export class NetworkScene {
     }
 
     /**
-     * Picks out the person chosen with their close family, or else the people found by name. Everyone else is dimmed.
+     * Picks out the people found by name; or else what overlayFor gave; or else the person chosen with their close
+     * family; or else the brick walls if they are shown. Everyone else is dimmed.
      */
     emphasise() {
         const { selected, found } = this;
-        const lit = new Set(selected < 0 ? found : [selected]);
-        if (selected >= 0) {
+        const walls = this.wallsShown && !this.motion.shape ? this.walls : [];
+        const wallColours = new Map(walls.flatMap(({ people, colour }) => people.map((i) => [i, colour])));
+        const byName = selected < 0 && found.size > 0;
+        const overlay = byName ? null : this.overlay;
+        const byWalls = selected < 0 && !byName && !overlay;
+        const lit = new Set(selected >= 0 ? [selected] : byWalls ? wallColours.keys() : byName ? found : []);
+        if (overlay) {
+            this.nodes.forEach(({ profile }, i) => overlay.people.has(profile) && lit.add(i));
+        } else if (selected >= 0) {
             for (const { source, target } of this.links) {
                 if (source === selected) lit.add(target);
                 if (target === selected) lit.add(source);
             }
         }
-        const all = !lit.size;
+        const all = !lit.size && !overlay;
+        const special = new Map(); // the colours that the overlay gives
+        for (const [profile, value] of overlay?.colours || []) special.set(profile, new this.THREE.Color(value));
         const background = new this.THREE.Color(BACKGROUND);
         const colour = new this.THREE.Color();
-        const glow = this.glows.geometry.attributes.color;
-        this.nodes.forEach((_, i) => {
+        const black = new this.THREE.Color(0);
+        const shapeColours = new Map();
+        for (const [profile, value] of this.shapeColours || []) shapeColours.set(profile, new this.THREE.Color(value));
+        this.nodes.forEach(({ profile }, i) => {
             const on = all || lit.has(i);
-            this.spheres.setColorAt(i, on ? this.colours[i] : colour.copy(background).lerp(this.colours[i], DIMMED));
-            const { r, g, b } = this.colours[i];
-            const strength = on ? 1 : 0;
-            glow.setXYZ(i, r * strength, g * strength, b * strength);
-            const { element } = this.labels[i];
+            const own = special.get(profile) || shapeColours.get(profile) || this.colours[i];
+            (on ? own : colour.copy(background).lerp(own, DIMMED)).toArray(this.tints, i * 3);
+            (on ? wallColours.get(i) || own : black).toArray(this.glowTints, i * 3);
+            const { element, note, picture } = this.labels[i];
+            const text = (on && overlay?.notes?.get(profile)) || "";
+            if (note.textContent !== text) note.textContent = text;
+            picture?.classList.toggle("fn3d-dimmed", !on);
             element.classList.toggle("fn3d-dimmed", !on);
             element.classList.toggle("fn3d-selected", i === selected);
-            this.labels[i].priority = i === selected ? 3 : !all && on ? 2 : 0;
+            this.labels[i].priority =
+                i === selected ? 3 : (!all && on ? 2 : 0) + (on && profile === this.start ? 0.5 : 0);
         });
-        this.spheres.instanceColor.needsUpdate = true;
-        glow.needsUpdate = true;
+        for (const { mesh, people } of walls) {
+            people.forEach((person, i) => mesh.setColorAt(i, colour.setScalar(all || lit.has(person) ? 1 : DIMMED)));
+            mesh.instanceColor.needsUpdate = true;
+        }
+        if (this.clouds) {
+            const { color } = this.clouds.geometry.attributes;
+            this.hazes = this.cloudPeople.map((people, i) => {
+                color.setXYZ(i, ...this.cloudColours[i]);
+                return all || people.every((person) => lit.has(person)) ? 1 : DIMMED;
+            });
+        }
         this.colourLinks(
             all
                 ? () => true
+                : overlay
+                ? (link) => overlay.link(link, this.nodes[link.source].profile, this.nodes[link.target].profile)
                 : selected >= 0
                 ? (link) => link.source === selected || link.target === selected
+                : byWalls
+                ? (link) => lit.has(link.source) || lit.has(link.target)
                 : (link) => lit.has(link.source) && lit.has(link.target)
         );
-        this.needsDrawing = true;
+        this.showExtras();
+        this.motion.paint();
+    }
+
+    /** Asks again what to pick out. */
+    refresh() {
+        this.overlay = this.overlayFor(this.nodes[this.selected]?.profile || null);
+        this.emphasise();
+    }
+
+    indexOf(profile) {
+        return this.nodes.findIndex((node) => node.profile === profile);
     }
 
     /** Chooses a person by their index, or nobody (-1). */
     select(index, glide = false) {
         const changed = index !== this.selected;
         this.selected = index;
-        if (changed) this.emphasise();
+        if (changed) this.refresh();
         if (index < 0) {
             this.onSelect(null, {});
             return;
         }
-        const family = { parents: [], spouses: [], children: [] };
+        const family = { parents: [], siblings: [], spouses: [], children: [] };
+        const relative = (i) => ({ index: i, profile: this.nodes[i].profile, year: this.nodes[i].year });
         for (const { source, target, type } of this.links) {
             if (type === "bio" || (source !== index && target !== index)) continue;
             const other = source === index ? target : source;
-            const list = type === "spouse" ? "spouses" : source === index ? "children" : "parents";
-            family[list].push({ index: other, profile: this.nodes[other].profile, year: this.nodes[other].year });
+            const list =
+                { spouse: "spouses", sibling: "siblings" }[type] || (source === index ? "children" : "parents");
+            family[list].push(relative(other));
         }
-        family.children.sort((a, b) => a.year - b.year);
+        const parents = new Set(family.parents.map((p) => p.index));
+        const siblings = new Set(
+            this.links.filter((l) => l.type === "parent" && parents.has(l.source)).map((l) => l.target)
+        );
+        siblings.delete(index);
+        family.siblings.push(...[...siblings].map(relative));
+        for (const list of [family.siblings, family.children]) list.sort((a, b) => a.year - b.year);
         if (glide) this.glideToPerson(index);
         this.onSelect(this.nodes[index].profile, family);
     }
@@ -504,7 +823,7 @@ export class NetworkScene {
         const points = [];
         const sides = 128;
         for (let year = from; year <= to; year += step) {
-            const z = -year * UNITS_PER_YEAR;
+            const z = this.levelOf(year);
             for (let i = 0; i < sides; i++) {
                 for (const side of [i, i + 1]) {
                     const angle = (side / sides) * Math.PI * 2;
@@ -520,7 +839,7 @@ export class NetworkScene {
             this.rings.push(ring);
             this.labels.push(ring);
         }
-        this.addLines(points, RING_COLOUR, 1);
+        this.ringLines = this.addLines(points, RING_COLOUR, 1);
         this.ringPoints = [];
         for (let i = 0; i < points.length; i += 24) this.ringPoints.push(new THREE.Vector3().fromArray(points, i));
     }
@@ -574,6 +893,14 @@ export class NetworkScene {
         });
     }
 
+    /** Always shows the name of this person, or of nobody (-1), while the history plays. */
+    spotlight(index) {
+        this.labels[this.spotlit]?.element.classList.remove("fn3d-spotlit");
+        this.labels[index]?.element.classList.add("fn3d-spotlit");
+        this.spotlit = index;
+        this.needsDrawing = true;
+    }
+
     hover(index) {
         if (index === this.hovered) return;
         this.labels[this.hovered]?.element.classList.remove("fn3d-hovered");
@@ -591,12 +918,12 @@ export class NetworkScene {
         this.found = new Set();
         this.nodes.forEach(({ profile }, i) => {
             const extra = classFor(profile);
-            this.labels[i].element.className = `fn3d-label ${extra}`;
+            this.labels[i].element.className = this.labelClass(profile, extra);
             if (extra) this.found.add(i);
         });
         this.selected = -1;
         this.onSelect(null, {});
-        this.emphasise();
+        this.refresh();
         if (this.found.size === 1) this.glideToPerson([...this.found][0]);
         return this.found.size;
     }
@@ -614,6 +941,7 @@ export class NetworkScene {
 
     animate() {
         this.frame = requestAnimationFrame(this.animate);
+        this.motion.tick();
         if (this.glide) this.moveAlongGlide();
         if (this.pointerMoved) {
             this.hover(this.personAt(this.pointerMoved));
@@ -625,10 +953,11 @@ export class NetworkScene {
         // What is beyond the point the view turns around fades away, at any zoom.
         const distance = this.camera.position.distanceTo(this.controls.target);
         this.scene.fog.near = distance;
-        this.scene.fog.far = distance + this.radius * 3;
+        this.scene.fog.far = distance + Math.max(this.radius, this.motion.shapeRadius || 0) * 3;
         this.renderer.render(this.scene, this.camera);
         this.placeYears();
         this.placeLabels();
+        this.motion.placeHeadings();
     }
 
     /**
@@ -639,23 +968,63 @@ export class NetworkScene {
         const point = new this.THREE.Vector3();
         const candidates = [];
         const hovered = this.labels[this.hovered];
+        const spotlit = this.labels[this.spotlit];
         const { near, far, fov } = this.camera;
         const pixels = this.height / 2 / Math.tan((fov * Math.PI) / 360); // how big something 1 unit away looks
         for (const label of this.labels) {
+            const { motion } = this;
+            const chosen = label === hovered || label.index === this.selected || label.index === this.spotlit;
+            const wanted = label.isYear
+                ? !motion.away
+                : chosen
+                ? motion.isHere(label.index)
+                : motion.hasName(label.index);
+            if (!wanted) continue;
             point.copy(label.position).project(this.camera);
             if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1) continue;
             const depth = (2 * near * far) / (far + near - point.z * (far - near));
             // Beside the person, or to the left of the ring.
             const across = (point.x * 0.5 + 0.5) * this.width;
-            const x = label.isYear ? Math.max(across - 38, 0) : across + 4 + (label.size * pixels) / depth;
+            const radius = label.isYear ? 0 : (label.size * pixels) / depth;
+            const x = label.isYear ? Math.max(across - 38, 0) : across + 4 + radius * label.beside;
             const y = (0.5 - point.y * 0.5) * this.height - 8;
-            candidates.push({ label, x, y, order: point.z - (label === hovered ? 5 : label.priority) });
+            candidates.push({
+                label,
+                across,
+                radius,
+                x,
+                y,
+                order: point.z - (label === hovered || label === spotlit ? 5 : label.priority),
+            });
         }
         candidates.sort((a, b) => a.order - b.order);
 
         const taken = new Set();
         const shown = new Set();
-        for (const { label, x, y } of candidates) {
+        const photos = new Map();
+        for (const { label, across, radius, x: beside, y } of candidates) {
+            let x = beside;
+            // The bricks of a brick wall matter more than a photo.
+            if (label.photo && label.beside === 1 && photos.size < MAX_PHOTOS && !this.motion.away) {
+                const { min, max } = PHOTO_PIXELS;
+                const width = Math.round(Math.min(Math.max(radius * PHOTO_SIZE, min), max));
+                const [left, top] = [across - width / 2, y + 8 - width / 2];
+                const cells = [];
+                for (let row = Math.floor(top / LABEL_HEIGHT); row <= (top + width) / LABEL_HEIGHT; row++) {
+                    for (let column = Math.floor(left / LABEL_CELL); column <= (left + width) / LABEL_CELL; column++) {
+                        cells.push(`${row},${column}`);
+                    }
+                }
+                if (!cells.some((cell) => taken.has(cell))) {
+                    for (const cell of cells) taken.add(cell);
+                    photos.set(label, { left, top, width });
+                    const { style } = this.photoOf(label);
+                    style.width = style.height = `${width}px`;
+                    style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`;
+                    style.display = "";
+                    x = left + width + LABEL_CELL + 1;
+                }
+            }
             const row = Math.floor(y / LABEL_HEIGHT);
             const from = Math.floor(x / LABEL_CELL);
             const to = Math.floor((x + label.element.textContent.length * LABEL_LETTER) / LABEL_CELL);
@@ -671,6 +1040,10 @@ export class NetworkScene {
         }
         for (const label of this.shownLabels) if (!shown.has(label)) label.element.style.display = "none";
         this.shownLabels = shown;
+        for (const label of this.shownPhotos.keys()) {
+            if (!photos.has(label) && label.picture) label.picture.style.display = "none";
+        }
+        this.shownPhotos = photos;
     }
 
     destroy() {
@@ -680,9 +1053,9 @@ export class NetworkScene {
         this.controls.dispose();
         this.scene.traverse((object) => {
             object.geometry?.dispose();
+            object.material?.map?.dispose();
             object.material?.dispose();
         });
-        this.glowPicture.dispose();
         this.renderer.dispose();
         this.renderer.forceContextLoss();
         this.root.replaceChildren();

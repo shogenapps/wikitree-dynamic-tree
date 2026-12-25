@@ -1,0 +1,325 @@
+/*
+ * 3D Family Network: the HTML of the view, and of its help.
+ */
+
+import { MAX_PEOPLE } from "./family_network_3d_data.js";
+import { DNA_KINDS } from "./family_network_3d_picks.js";
+import { BRICK_WALLS, LINK_COLOURS } from "./family_network_3d_scene.js";
+
+export const LOADING_PICTURE = new URL("../cc7/images/tree.gif", import.meta.url).href;
+export const GROUP_COLOUR_COUNT = 8;
+
+/** What can be shown, in the order of the tabs. */
+const MODES = {
+    relatives: ["CC7", "Everyone within some degrees of a person: 7 degrees is the CC7"],
+    ancestors: ["Ancestors", "Parents, grandparents and so on, with ahnentafel numbers"],
+    descendants: ["Descendants", "Children, grandchildren and so on, with d'Aboville numbers"],
+    connection: ["Connection", "How two people are connected"],
+    matches: ["Place, surname, category", "Everyone from a place, with a surname, or in a category"],
+};
+/** What getConnections can look for, by its numbers. */
+export const RELATIONS = {
+    0: "shortest way",
+    1: "without marriages",
+    2: "common ancestor",
+    3: "common descendant",
+    4: "through fathers only",
+    5: "through mothers only",
+    6: "Y-DNA",
+    7: "mitochondrial DNA",
+    8: "autosomal DNA",
+};
+/** What the statistics can show, in the order of their tabs. */
+const TOPICS = {
+    overview: ["Overview", "The whole family, and its record holders"],
+    lives: ["Lifespans", "How long people lived"],
+    names: ["Names", "The commonest first names"],
+    places: ["Places", "Where people were born, and where they went"],
+    months: ["Birthdays", "The months people were born in"],
+    siblings: ["Siblings", "How many children there were in each family"],
+};
+const relations = Object.entries(RELATIONS).map(([value, text]) => `<option value="${value}">${text}</option>`);
+
+const numbers = (most, usual, text = (n) => n) =>
+    Array.from({ length: most }, (_, i) => i + 1)
+        .map((n) => `<option value="${n}"${n === usual ? " selected" : ""}>${text(n)}</option>`)
+        .join("");
+
+const HELP = `
+    <h2>About the 3D Family Network</h2>
+    <h3>Choosing the people</h3>
+    <ul>
+      <li><b>CC7</b>: everyone within the number of degrees you choose, in every direction, from 1 degree up to 7 (the CC7). Each
+        extra degree can double or triple the number of people. This is what opens first, for the ID at the top of the page.</li>
+      <li><b>Ancestors</b>: each has their ahnentafel number. The first person is 1, a father has twice the number of his
+        child, and a mother one more than that. Click someone to light up every line from them to the first person.</li>
+      <li><b>Descendants</b>: each has the same number as in the Descendants app (d'Aboville). The first person is 0, their
+        children are 1, 2 and 3 in order of birth, and the children of 2 are 2.1, 2.2 and so on. Click someone to
+        light up the line to them.</li>
+      <li><b>Connection</b>: how two people are connected, and what their relationship is called.</li>
+      <li><b>Place, surname, category</b>: people who were born or died in the place, who had the surname at birth or later
+        (variants aren't included), or who are in the category (choose it from the list; its subcategories aren't included).
+        Fill in several boxes to find only the people who match them all. <b>Centuries</b> can be 18, 17-19 or 1700s, for example.</li>
+    </ul>
+    <p>You can type several IDs, separated by commas. The numbers are then counted from the first. A + after a number means that the
+      person has other numbers too, because they are related in more than one way: they are all on the person's card.</p>
+    <p>If you choose fewer degrees or generations than have been loaded, the graph changes at once, without asking WikiTree
+      again. Then you can go back up to the number you started with. For more than that, or for the latest from WikiTree, press <b>Go</b>.</p>
+    <p>People whom WikiTree doesn't name, because their profile or one of their children's is private, are shown as “Private person” where they link others together.</p>
+    <p>People are sorted into groups connected by family links. If there are several groups, they are listed beside the graph:
+      click a name to draw only that group, or tick several to draw them together. Point at a name to see its earliest person.</p>
+    <p>A large search can take a minute or two. If a CC7 search, or one for ancestors or descendants, finds too many, only the nearest ${MAX_PEOPLE.toLocaleString(
+        "en"
+    )} people
+      are loaded; other searches that find more than that aren't loaded at all. With more than 2,000 people, the links made from
+      biographies are left out. Places, surnames and categories are looked up in WikiTree+, which is updated once a week.</p>
+    <h3>Moving around the graph</h3>
+    <ul>
+      <li><b>Drag</b> to turn it. <b>Scroll</b>, pinch, or use <b>+</b> and <b>−</b>, to zoom into what is under the pointer.
+        <b>Ctrl (or ⌘) + drag</b>, or drag with the right button, to move it.</li>
+      <li><b>Click a person</b> to see their card. <b>Double-click</b> to bring them to the middle. Click the background, or
+        press Esc, to see everyone again. Double-click the background, or press <b>Reset</b>, to go back to the first view.</li>
+      <li><b>Find</b> picks out a name, or goes to a WikiTree ID, whichever group it's in.</li>
+    </ul>
+    <p>The rings, like those of a tree, show the years, the earliest at the top. People without a birth date are placed 30
+      years before their death, or near their relatives. Profile photos are shown where there is room. Where names or photos would overlap, only the nearest are shown:
+      zoom in to see more.</p>
+    <p>Dashed gold links lead to parents marked as non-biological on WikiTree. Teal links are made from links in the
+      biographies. With one group, the dots are blue for men and pink for women. With several, each of the first ${GROUP_COLOUR_COUNT}
+      has its own colour.</p>
+    <p>The <b>Key</b> button, at the bottom of the graph, hides or shows what the colours mean.</p>
+    <h3>Seeing more in the graph</h3>
+    <ul>
+      <li><b>Statistics</b>: the groups shown, in numbers. Click a number, a bar or a record holder to pick out
+        the people. Under <b>Lifespans</b>, <b>Names</b>, <b>Places</b>, <b>Birthdays</b> and <b>Siblings</b>, everyone flies out
+        of the graph to line up in a chart: each dot is still a person you can click. For <b>Siblings</b>, WikiTree is asked how many
+        children there were in each family, as they may not all be in the graph. Drag across the births, or type
+        two years, for only those born then.</li>
+      <li><b>Play the history</b>, in the statistics, starts with the first birth. People appear when they were born and
+        fade when they died; if that isn't known, they are taken to have lived to 70. Drag the slider to go to any
+        year. Choose <b>Places</b> first to see where they were.</li>
+      <li><b>Connect</b>: click two people, or type their IDs, to light up the way between them and see their relationship. WikiTree
+        is asked too: if it knows a shorter way, or nothing here links them, the people between them are added to the graph.
+        In the table, ↑ goes up to a parent, ↓ down to a child, and ↔ across to a husband, wife, brother or sister.</li>
+      <li><b>Brick walls</b>: people whose father (blue), mother (pink) or both parents (purple) haven't been added to WikiTree.
+        Parents who are private, or just weren't found by the search, don't count as missing.</li>
+      <li><b>Places</b>: clouds of colour for the countries, or for the counties, states and the like, where people were born
+        or, if that isn't known, died. The eight commonest have a colour each. Family members from the same place share
+        one cloud.</li>
+      <li><b>DNA</b>: who should have the same Y chromosome or mitochondrial DNA as the person you click, who may share some of
+        their X chromosome, or how much autosomal DNA relatives share on average. This follows the biological
+        parents in the graph, and isn't a test result. <b>Confirmed with DNA</b> shows the parents marked so on WikiTree. The
+        DNA tests connected to a person, with their haplogroups and kit numbers, are on the person's card.</li>
+    </ul>
+    <h3>Saving, exporting and linking</h3>
+    <ul>
+      <li><b>Save</b> keeps the results in a file on your computer, and <b>Load</b> shows them again without searching.</li>
+      <li><b>Export</b> gives the people in the groups shown, or everyone, as JSON, as a wikitable to paste into a WikiTree page,
+        or as a spreadsheet.</li>
+      <li>The <b>address</b> of the page always shows the last search, so you can bookmark it or paste it as a link.
+        You can also write one yourself: after <b>#view=familynetwork3d</b>, add <b>&amp;ids=</b> with
+        <b>&amp;degrees=</b>, or with <b>&amp;show=ancestors</b> or <b>&amp;show=descendants</b> and <b>&amp;generations=</b>, or with
+        <b>&amp;show=connection</b>; or else any of <b>&amp;place=</b>, <b>&amp;surname=</b>, <b>&amp;centuries=</b> and
+        <b>&amp;category=</b>.</li>
+    </ul>
+    <p>This app is based on one written by Pierre Frappé.</p>
+    <p>You can drag this box. To close it, double-click it, press Esc, or click the X in the top right corner.</p>`;
+
+/**
+ * @param {{degrees: number, ancestors: number, descendants: number}} usual the numbers chosen at first
+ * @param {{degrees: number, ancestors: number, descendants: number}} most
+ */
+export const template = (usual, most) => `
+<div class="fn3d">
+  <div class="fn3d-head">
+    <h2>3D Family Network</h2>
+    <button type="button" class="fn3d-help-btn btn btn-secondary btn-sm" title="About this application" aria-label="Help"><b>?</b></button>
+    <div class="fn3d-tools">
+      <button type="button" class="fn3d-clear btn btn-secondary btn-sm" title="Empty the boxes and remove the results">Clear</button>
+      <button type="button" class="fn3d-load btn btn-secondary btn-sm" title="Load a file saved here before">Load</button>
+      <input type="file" class="fn3d-file" accept=".json,application/json" hidden />
+      <button type="button" class="fn3d-save btn btn-secondary btn-sm" title="Save the results as a file, to load them quickly next time" disabled>Save</button>
+      <span class="fn3d-export">
+        <button type="button" class="fn3d-export-btn btn btn-secondary btn-sm" aria-expanded="false" disabled>Export ▾</button>
+        <div class="fn3d-menu" hidden>
+          <label>Who <select>
+            <option value="shown">the groups shown</option>
+            <option value="all">everyone found</option>
+          </select></label>
+          <button type="button" data-export="sheet">Spreadsheet</button>
+          <button type="button" data-export="wikitable">Copy as a wikitable</button>
+          <button type="button" data-export="json">JSON file</button>
+        </div>
+      </span>
+    </div>
+  </div>
+  <div class="fn3d-help" role="dialog" aria-label="About the 3D Family Network">
+    <button type="button" class="fn3d-help-close" title="Close" aria-label="Close">[ x ]</button>
+    ${HELP}
+  </div>
+  <form class="fn3d-search">
+    <div class="fn3d-modes" role="tablist" aria-label="Who to show">
+      ${Object.entries(MODES)
+          .map(
+              ([mode, [name, title]]) =>
+                  `<button type="button" role="tab" data-mode="${mode}" title="${title}">${name}</button>`
+          )
+          .join("")}
+    </div>
+    <div class="fn3d-fields">
+      <label data-modes="relatives ancestors descendants" title="One or more, separated by commas">WikiTree ID <input name="ids" type="text" placeholder="Smith-1" /></label>
+      <label data-modes="relatives">within <select name="degrees">${numbers(most.degrees, usual.degrees, (n) =>
+          n === 1 ? "1 degree" : `${n} degrees (CC${n})`
+      )}</select></label>
+      <label data-modes="ancestors">Generations <select name="ancestors">${numbers(
+          most.ancestors,
+          usual.ancestors
+      )}</select></label>
+      <label data-modes="descendants">Generations <select name="descendants">${numbers(
+          most.descendants,
+          usual.descendants
+      )}</select></label>
+      <label data-modes="descendants"><input name="spouses" type="checkbox" checked /> with husbands and wives</label>
+      <label data-modes="connection">From <input name="from" type="text" placeholder="Smith-1" /></label>
+      <label data-modes="connection">to <input name="to" type="text" placeholder="Jones-2" /></label>
+      <label data-modes="connection">by <select name="relation">${relations.join("")}</select></label>
+      <label data-modes="matches">Place <input name="place" type="text" /></label>
+      <label data-modes="matches">Surname <input name="surname" type="text" /></label>
+      <label data-modes="matches" title="When they were born or died: 18, 17-19 or 1700s, for example">Centuries <input name="centuries" type="text" placeholder="17-19" /></label>
+      <span data-modes="matches" class="fn3d-category"><label>Category <input name="category" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="fn3d-categories" /></label>
+        <ul id="fn3d-categories" class="fn3d-suggestions" role="listbox" aria-label="Categories" hidden></ul></span>
+      <span class="fn3d-search-buttons">
+        <button type="submit" class="btn btn-primary btn-sm">Go</button>
+        <button type="button" class="fn3d-cancel fn3d-off btn btn-secondary btn-sm">Cancel</button>
+      </span>
+    </div>
+    <div class="fn3d-status-row">
+      <span class="fn3d-status" role="status"></span>
+      <span class="fn3d-exported" role="status"></span>
+    </div>
+  </form>
+  <div class="fn3d-loading" hidden><img src="${LOADING_PICTURE}" alt="Loading" title="Working" /></div>
+  <div class="fn3d-chart" hidden>
+    <div class="fn3d-toolbar">
+      <button type="button" class="fn3d-groups-btn btn btn-secondary btn-sm" aria-pressed="true" title="Show or hide the list of groups">Groups</button>
+      <form class="fn3d-find"><input type="search" placeholder="Name or ID" aria-label="Find a name or a WikiTree ID" />
+        <button type="submit" class="btn btn-secondary btn-sm">Find</button></form>
+      <span class="fn3d-picks">
+        <button type="button" class="fn3d-statistics-btn btn btn-secondary btn-sm" aria-pressed="false" title="Numbers, records and shapes, and the history year by year">Statistics</button>
+        <button type="button" class="fn3d-connect-btn btn btn-secondary btn-sm" aria-pressed="false" title="Show how two people are connected">Connect</button>
+        <label class="fn3d-switch" title="Pick out the people with no father or no mother on WikiTree"><input type="checkbox" class="fn3d-walls" role="switch" /><span class="fn3d-switch-track" aria-hidden="true"></span><img src="${
+            BRICK_WALLS.both.picture
+        }" alt="" /> Brick walls</label>
+        <select class="fn3d-places" aria-label="Places" title="Clouds of colour for where people were born">
+          <option value="">Places</option>
+          <option value="country">Countries</option>
+          <option value="region">Counties, states</option>
+        </select>
+        <select class="fn3d-dna" aria-label="DNA" title="Who shares DNA with a person">
+          <option value="">DNA</option>
+          ${Object.entries(DNA_KINDS)
+              .map(([kind, text]) => `<option value="${kind}">${text}</option>`)
+              .join("")}
+        </select>
+      </span>
+      <span class="fn3d-zoom">
+        <button type="button" class="btn btn-secondary btn-sm" data-zoom="0.75" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-zoom="1.333" title="Zoom out" aria-label="Zoom out">−</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-zoom="reset" title="Back to the first view">Reset</button>
+        <button type="button" class="fn3d-fullscreen btn btn-secondary btn-sm">Full screen</button>
+      </span>
+    </div>
+    <div class="fn3d-main">
+      <aside class="fn3d-results">
+        <div class="fn3d-groups-head">
+          <label>Sort by <select class="fn3d-sort">
+            <option value="size">people</option>
+            <option value="name">name</option>
+            <option value="earliest">earliest</option>
+          </select></label>
+          <button type="button" class="fn3d-show-all btn btn-secondary btn-sm">Show all</button>
+        </div>
+        <div class="fn3d-groups"></div>
+      </aside>
+      <div class="fn3d-stage">
+        <div class="fn3d-graph"></div>
+        <p class="fn3d-empty" hidden>Tick a group, or click its name, to see it here.</p>
+        <div class="fn3d-connect" hidden>
+          <button type="button" class="fn3d-connect-close" title="Close" aria-label="Close">×</button>
+          <h3>Connect two people</h3>
+          <p>Click them in the graph, or type their IDs.</p>
+          <form>
+            <input name="one" type="text" placeholder="First person" aria-label="First person" />
+            <input name="other" type="text" placeholder="Second person" aria-label="Second person" />
+            <select name="relation" aria-label="How">${relations.join("")}</select>
+            <button type="submit" class="btn btn-secondary btn-sm">Go</button>
+            <button type="reset" class="btn btn-secondary btn-sm">Start again</button>
+          </form>
+          <img class="fn3d-connect-loading" src="${LOADING_PICTURE}" alt="Loading" title="Working" hidden />
+          <div class="fn3d-connection" role="status"></div>
+        </div>
+        <section class="fn3d-statistics" aria-label="Statistics" hidden>
+          <button type="button" class="fn3d-statistics-close" title="Close" aria-label="Close">×</button>
+          <h3>Statistics</h3>
+          <button type="button" class="fn3d-play-history btn btn-secondary btn-sm" title="Watch people come and go, year by year">▶ Play the history</button>
+          <div class="fn3d-births-box">
+            <div class="fn3d-births-head"><span>Births: <i class="fn3d-female"></i> women <i class="fn3d-male"></i> men</span><span class="fn3d-births-text"></span></div>
+            <svg class="fn3d-births" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Births through the years"></svg>
+            <form class="fn3d-period">
+              <label>Born from <input name="from" type="number" /></label>
+              <label>to <input name="to" type="number" /></label>
+              <button type="button" class="fn3d-everyone btn btn-secondary btn-sm">Everyone</button>
+            </form>
+          </div>
+          <div class="fn3d-topics" role="tablist" aria-label="Statistics">
+            ${Object.entries(TOPICS)
+                .map(
+                    ([topic, [name, title]]) =>
+                        `<button type="button" role="tab" data-topic="${topic}" title="${title}">${name}</button>`
+                )
+                .join("")}
+          </div>
+          <div class="fn3d-numbers"></div>
+        </section>
+        <div class="fn3d-player" hidden>
+          <div class="fn3d-player-top">
+            <div class="fn3d-player-year"></div>
+            <div class="fn3d-player-counts"></div>
+            <div class="fn3d-player-event" role="status"></div>
+          </div>
+          <div class="fn3d-player-bar">
+            <button type="button" class="fn3d-player-play btn btn-secondary btn-sm"></button>
+            <div class="fn3d-player-track">
+              <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <input type="range" aria-label="Year" />
+            </div>
+            <button type="button" class="fn3d-player-speed btn btn-secondary btn-sm" title="Speed" aria-label="Speed"></button>
+            <button type="button" class="fn3d-player-close btn btn-secondary btn-sm" title="Back to the statistics">Close</button>
+          </div>
+        </div>
+        <div class="fn3d-legend">
+          <button type="button" class="fn3d-key-btn btn btn-secondary btn-sm"></button>
+          <div class="fn3d-messages">
+          <div class="fn3d-found" role="status"></div>
+          <div class="fn3d-dna-key" role="status"></div>
+          <div class="fn3d-key">
+          <div class="fn3d-places-key"></div>
+          <div class="fn3d-walls-key" role="status"></div>
+          <div>
+            <span><i style="background:${LINK_COLOURS.spouse}"></i> spouse</span>
+            <span><i style="background:${LINK_COLOURS.parent}"></i> parent and child</span>
+            <span class="fn3d-non-biological"><i style="background:repeating-linear-gradient(90deg,${
+                LINK_COLOURS.parent
+            } 0 6px,transparent 6px 9px)"></i> non-biological</span>
+            <label class="fn3d-bio-key" title="Show the links made from links in the biographies"><input type="checkbox" class="fn3d-bio" checked />
+              <i style="background:${LINK_COLOURS.bio}"></i> biography link</label>
+            <span class="fn3d-dot-legend"></span>
+          </div>
+          </div>
+          </div>
+        </div>
+        <div class="fn3d-card" hidden></div>
+      </div>
+    </div>
+  </div>
+</div>`;

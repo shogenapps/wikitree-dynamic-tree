@@ -4,7 +4,7 @@
 
 import { dateText, displayName } from "./family_network_3d_data.js";
 
-const LINK_NAMES = { parent: "parent of", spouse: "spouse of", bio: "linked in biography" };
+const LINK_NAMES = { parent: "parent of", spouse: "spouse of", sibling: "sibling of", bio: "linked in biography" };
 
 /** The people to export, group by group and then by year, and the links between them. */
 export function exportData(data, groupInfo, groupNames) {
@@ -12,7 +12,7 @@ export function exportData(data, groupInfo, groupNames) {
     const order = new Map([...groupInfo.keys()].map((name, i) => [name, i]));
     const place = (p) => order.get(p.group) ?? Infinity; // people who aren't in a group come last
     const profiles = [...data.people.values()]
-        .filter((p) => !wanted || wanted.has(p.group))
+        .filter((p) => !p.isPrivate && (!wanted || wanted.has(p.group)))
         .sort((a, b) => (place(a) === place(b) ? a.year - b.year : place(a) - place(b)));
     const included = new Set(profiles);
     const nameOf = (id) => data.people.get(Number(id))?.Name || "";
@@ -31,14 +31,22 @@ export function exportData(data, groupInfo, groupNames) {
         deathPlace: p.DeathLocation || "",
         father: nameOf(p.Father),
         mother: nameOf(p.Mother),
+        // Only filled in where they aren't the father and mother above.
+        biologicalFather: nameOf(p.BioFather),
+        biologicalMother: nameOf(p.BioMother),
         spouses: Object.values(p.Spouses || {})
             .map((s) => nameOf(s.Id))
             .filter(Boolean),
         group: groupInfo.get(p.group)?.label || "",
+        number: data.numbers.get(p)?.numbers.join(", ") || "", // ahnentafel or d'Aboville
     }));
     const links = [...data.links.values()]
         .filter((l) => included.has(l.source) && included.has(l.target))
-        .map((l) => ({ from: l.source.Name, type: LINK_NAMES[l.type], to: l.target.Name }));
+        .map((l) => ({
+            from: l.source.Name,
+            type: l.nonBiological ? "non-biological parent of" : LINK_NAMES[l.type],
+            to: l.target.Name,
+        }));
     return { people, links };
 }
 
@@ -58,6 +66,8 @@ export function toWikitable({ people }) {
     const severalGroups = new Set(people.map((p) => p.group)).size > 1;
     const headings = ["Name", "Birth date", "Birth place", "Death date", "Death place", "Father", "Mother", "Spouses"];
     if (severalGroups) headings.push("Group");
+    const numbered = people.some((p) => p.number);
+    if (numbered) headings.unshift("No.");
     const rows = people.map((p) => {
         const cells = [
             link(p.id),
@@ -70,6 +80,7 @@ export function toWikitable({ people }) {
             p.spouses.map(link).join(", "),
         ];
         if (severalGroups) cells.push(plain(p.group));
+        if (numbered) cells.unshift(p.number);
         // The space keeps an empty cell, or one starting with a dash, from being read as another mark.
         return `|-\n| ${cells.join(" || ")}`;
     });
@@ -92,10 +103,13 @@ export function downloadSheet({ people, links }, fileName) {
         deathPlace: "Death place",
         father: "Father",
         mother: "Mother",
+        biologicalFather: "Biological father",
+        biologicalMother: "Biological mother",
         spouses: "Spouses",
         group: "Group",
+        number: "Number",
     };
-    const keys = Object.keys(headings);
+    const keys = Object.keys(headings).filter((key) => key !== "number" || people.some((p) => p.number));
     const widths = { id: 18, birthPlace: 40, deathPlace: 40, spouses: 25, group: 30 };
     const rows = people.map((p) => keys.map((key) => (key === "spouses" ? p.spouses.join(", ") : p[key])));
     const peopleSheet = XLSX.utils.aoa_to_sheet([Object.values(headings), ...rows]);
