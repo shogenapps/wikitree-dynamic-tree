@@ -99,13 +99,11 @@ window.PrinterFriendlyView = class PrinterFriendlyView extends View {
 
     async loadView(containerSelector, personID) {
         this.template = Array.from({ length: this.generationsCount }, () => []);
-        let data = await this.wtAPI.getAncestors(
-            PrinterFriendlyView.APP_ID,
-            personID,
-            this.generationsCount - 1,
-            this.PERSON_FIELDS
-        );
-        this.people = Object.assign({}, ...data.map((x) => ({ [x.Id.toString()]: x })));
+        const [, , people] = await this.wtAPI.getPeople(PrinterFriendlyView.APP_ID, personID, this.PERSON_FIELDS, {
+            ancestors: this.generationsCount - 1,
+            resolveRedirect: 1,
+        });
+        this.people = people; // already keyed by Id
         this.dnaAssignments = new Set();
 
         this.prepareTemplate(this.generationsCount, "O"); // O = origin
